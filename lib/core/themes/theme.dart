@@ -1,3 +1,4 @@
+import 'package:chronologe/core/themes/mood_colors.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -55,6 +56,7 @@ class CustomTheme {
         surfaceContainerHigh: Color(0xfffae3de),
         surfaceContainerHighest: Color(0xfff4ded8),
       ),
+      extensions: const <ThemeExtension<dynamic>>[MoodColors.light]
     );
   }
 
@@ -110,6 +112,7 @@ class CustomTheme {
         surfaceContainerHigh: Color(0xff342724),
         surfaceContainerHighest: Color(0xff3f322e),
       ),
+      extensions: const <ThemeExtension<dynamic>>[MoodColors.dark]
     );
   }
 
