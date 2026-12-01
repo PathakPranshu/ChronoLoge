@@ -1,13 +1,19 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/backup/cloud_backup_service.dart';
+import '../../../core/database/database_constants.dart';
 import '../../../core/database/database_providers.dart';
+import '../../../core/services/diagnostic_log_service.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
 import '../../navigation/views/app_shell.dart';
 import '../../settings/viewmodels/cloud_backup_view_model.dart';
+import '../../settings/viewmodels/settings_view_model.dart';
+import '../../today/viewmodels/today_view_model.dart';
 import '../../tracking/viewmodels/background_tracking_controller.dart';
 import '../viewmodels/authentication_view_model.dart';
+import 'location_access_page.dart';
 
 /// Offers cloud restore when a signed-in user has no diary on this phone.
 class SignedInLandingGate extends ConsumerStatefulWidget {
@@ -26,8 +32,10 @@ class SignedInLandingGate extends ConsumerStatefulWidget {
 }
 
 class _SignedInLandingGateState extends ConsumerState<SignedInLandingGate> {
+  static const _locationPending = 'location_pending';
   late Future<_LandingCheck> _check = _checkForBackup();
   bool _openApp = false;
+  bool? _backupWasRestored;
   bool _isRestoring = false;
   String? _restoreError;
 
@@ -38,6 +46,7 @@ class _SignedInLandingGateState extends ConsumerState<SignedInLandingGate> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.userId == widget.userId) return;
     _openApp = false;
+    _backupWasRestored = null;
     _isRestoring = false;
     _restoreError = null;
     _check = _checkForBackup();
@@ -45,7 +54,7 @@ class _SignedInLandingGateState extends ConsumerState<SignedInLandingGate> {
 
   @override
   Widget build(BuildContext context) {
-    if (_openApp) return const _SignedInApp();
+    if (_openApp) return _SignedInApp(userId: widget.userId);
 
     return FutureBuilder<_LandingCheck>(
       future: _check,
@@ -54,15 +63,20 @@ class _SignedInLandingGateState extends ConsumerState<SignedInLandingGate> {
           return const _LandingLoadingPage();
         }
         if (snapshot.hasError) {
+          final isCloudFailure = snapshot.error is _CloudBackupCheckFailure;
           return _LandingErrorPage(
+            isCloudFailure: isCloudFailure,
             onRetry: _retry,
-            onContinue: _startWithoutBackup,
+            onContinue: isCloudFailure ? _startWithoutBackup : null,
             onSignOut: _signOut,
           );
         }
 
         final check = snapshot.requireData;
-        if (check.openApp) return const _SignedInApp();
+        if (check.openApp) return _SignedInApp(userId: widget.userId);
+        if (check.needsLocationSetup) {
+          return LocationAccessPage(onComplete: _finishLocationSetup);
+        }
         return _RestoreLandingPage(
           backup: check.backup,
           displayName: widget.displayName,
@@ -84,15 +98,64 @@ class _SignedInLandingGateState extends ConsumerState<SignedInLandingGate> {
   }
 
   Future<_LandingCheck> _checkForBackup() async {
+    try {
+      final localCheck = await _checkLocalDiary();
+      if (localCheck != null) return localCheck;
+    } catch (error) {
+      await DiagnosticLogService.record(
+        'restore',
+        'Local diary check failed (${error.runtimeType})',
+      );
+      rethrow;
+    }
+    try {
+      final backup = await ref
+          .read(cloudBackupServiceProvider)
+          .getLatestBackup();
+      return _LandingCheck(backup: backup);
+    } catch (error) {
+      final reason = error is FirebaseException
+          ? error.code
+          : error.runtimeType;
+      await DiagnosticLogService.record(
+        'restore',
+        'Cloud backup check failed ($reason)',
+      );
+      throw const _CloudBackupCheckFailure();
+    }
+  }
+
+  Future<_LandingCheck?> _checkLocalDiary() async {
     final settings = ref.read(settingsDatabaseProvider);
-    if (await settings.getSetting(_handledSetting) == 'true') {
+    final restored = _backupWasRestored;
+    if (restored != null) {
+      final trackingWasOff =
+          restored &&
+          await settings.getSetting(DiarySettingsKeys.automaticTracking) ==
+              'false';
+      if (trackingWasOff) {
+        await settings.setSetting(_handledSetting, 'true');
+        return const _LandingCheck(openApp: true);
+      }
+      await settings.setSettings({
+        _handledSetting: _locationPending,
+        DiarySettingsKeys.automaticTracking: 'false',
+      });
+      ref.invalidate(settingsViewModelProvider);
+      return const _LandingCheck(needsLocationSetup: true);
+    }
+
+    final landingStatus = await settings.getSetting(_handledSetting);
+    if (landingStatus == _locationPending) {
+      return const _LandingCheck(needsLocationSetup: true);
+    }
+    if (landingStatus == 'true') {
       return const _LandingCheck(openApp: true);
     }
     if (await ref.read(diaryDatabaseProvider).hasAnyEntries()) {
       return const _LandingCheck(openApp: true);
     }
-    final backup = await ref.read(cloudBackupServiceProvider).getLatestBackup();
-    return _LandingCheck(openApp: false, backup: backup);
+    return null;
   }
 
   void _retry() {
@@ -121,8 +184,7 @@ class _SignedInLandingGateState extends ConsumerState<SignedInLandingGate> {
       return;
     }
 
-    await _markHandled();
-    if (mounted) setState(() => _openApp = true);
+    _advanceToLocationSetup(restored: true);
   }
 
   Future<void> _confirmStartFresh({required bool hasCloudBackup}) async {
@@ -135,22 +197,27 @@ class _SignedInLandingGateState extends ConsumerState<SignedInLandingGate> {
       confirmLabel: 'Start fresh',
       icon: Icons.auto_stories_outlined,
     );
-    if (confirmed && mounted) await _startWithoutBackup();
+    if (confirmed && mounted) _startWithoutBackup();
   }
 
-  Future<void> _startWithoutBackup() async {
-    try {
-      await _markHandled();
-    } catch (_) {
-      // Local diary activity also prevents this offer from appearing again.
-    }
-    if (mounted) setState(() => _openApp = true);
+  void _startWithoutBackup() => _advanceToLocationSetup(restored: false);
+
+  void _advanceToLocationSetup({required bool restored}) {
+    _backupWasRestored = restored;
+    _isRestoring = false;
+    _retry();
   }
 
-  Future<void> _markHandled() {
-    return ref
-        .read(settingsDatabaseProvider)
-        .setSetting(_handledSetting, 'true');
+  Future<void> _finishLocationSetup(bool enabled) async {
+    await ref.read(settingsDatabaseProvider).setSettings({
+      _handledSetting: 'true',
+      DiarySettingsKeys.automaticTracking: enabled.toString(),
+      DiarySettingsKeys.mode: enabled ? 'auto' : 'manual',
+    });
+    if (!mounted) return;
+    ref.invalidate(settingsViewModelProvider);
+    ref.invalidate(todayViewModelProvider);
+    setState(() => _openApp = true);
   }
 
   Future<void> _signOut() async {
@@ -158,20 +225,31 @@ class _SignedInLandingGateState extends ConsumerState<SignedInLandingGate> {
   }
 }
 
+class _CloudBackupCheckFailure implements Exception {
+  const _CloudBackupCheckFailure();
+}
+
 class _LandingCheck {
-  const _LandingCheck({required this.openApp, this.backup});
+  const _LandingCheck({
+    this.openApp = false,
+    this.needsLocationSetup = false,
+    this.backup,
+  });
 
   final bool openApp;
+  final bool needsLocationSetup;
   final CloudBackupInfo? backup;
 }
 
 class _SignedInApp extends ConsumerWidget {
-  const _SignedInApp();
+  const _SignedInApp({required this.userId});
+
+  final String userId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(backgroundTrackingControllerProvider);
-    return const AppShell();
+    return AppShell(userId: userId);
   }
 }
 
@@ -382,13 +460,15 @@ class _BackupDetail extends StatelessWidget {
 
 class _LandingErrorPage extends StatelessWidget {
   const _LandingErrorPage({
+    required this.isCloudFailure,
     required this.onRetry,
     required this.onContinue,
     required this.onSignOut,
   });
 
+  final bool isCloudFailure;
   final VoidCallback onRetry;
-  final VoidCallback onContinue;
+  final VoidCallback? onContinue;
   final VoidCallback onSignOut;
 
   @override
@@ -406,25 +486,29 @@ class _LandingErrorPage extends StatelessWidget {
                   const Icon(Icons.cloud_off_outlined, size: 52),
                   const SizedBox(height: 16),
                   Text(
-                    'Could not check for a cloud backup.',
+                    isCloudFailure
+                        ? 'Could not check for a cloud backup.'
+                        : 'Could not open your local diary.',
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 8),
-                  const Text(
-                    'Check your internet connection, or continue and restore later from Settings.',
-                    textAlign: TextAlign.center,
-                  ),
+                  if (onContinue != null)
+                    const Text(
+                      'You can continue and restore later from Settings.',
+                      textAlign: TextAlign.center,
+                    ),
                   const SizedBox(height: 22),
                   FilledButton.icon(
                     onPressed: onRetry,
                     icon: const Icon(Icons.refresh_rounded),
                     label: const Text('Try again'),
                   ),
-                  TextButton(
-                    onPressed: onContinue,
-                    child: const Text('Continue without restoring'),
-                  ),
+                  if (onContinue != null)
+                    TextButton(
+                      onPressed: onContinue,
+                      child: const Text('Continue without restoring'),
+                    ),
                   TextButton(
                     onPressed: onSignOut,
                     child: const Text('Use another account'),

@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/database/database_constants.dart';
+import '../../../core/services/neighbourhood.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
 import '../../../core/widgets/encrypted_media_image.dart';
+import '../../../core/widgets/neighbourhood_header.dart';
+import '../../../core/widgets/place_photo_button.dart';
 import '../../../core/widgets/voice_memo_player.dart';
 import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
@@ -12,9 +16,14 @@ import 'diary_entry_page.dart';
 
 /// Shows a saved day using separate Timeline and Summary tabs.
 class DiaryViewPage extends ConsumerWidget {
-  const DiaryViewPage({required this.date, super.key});
+  const DiaryViewPage({
+    required this.date,
+    this.openSummary = false,
+    super.key,
+  });
 
   final DateTime date;
+  final bool openSummary;
 
   String get _dateKey => formatDateKey(date);
 
@@ -22,6 +31,7 @@ class DiaryViewPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     return DefaultTabController(
       length: 2,
+      initialIndex: openSummary ? 1 : 0,
       child: Scaffold(
         appBar: AppBar(
           title: Text(
@@ -119,6 +129,11 @@ class _DiaryTimeline extends ConsumerWidget {
           );
         }
 
+        final photoIndexes = Neighbourhood.photoIndexes(
+          state.timelineItems.map(
+            (item) => item.imageLocations.isEmpty ? item.neighbourhood : null,
+          ),
+        );
         return RefreshIndicator(
           onRefresh: () =>
               ref.read(diaryViewModelProvider(dateKey).notifier).refresh(),
@@ -129,6 +144,7 @@ class _DiaryTimeline extends ConsumerWidget {
             itemBuilder: (context, index) => _TimelineItemCard(
               item: state.timelineItems[index],
               timeFormat: timeFormat,
+              showPhoto: photoIndexes.contains(index),
               isLast: index == state.timelineItems.length - 1,
             ),
           ),
@@ -143,16 +159,20 @@ class _TimelineItemCard extends StatelessWidget {
     required this.item,
     required this.timeFormat,
     required this.isLast,
+    required this.showPhoto,
   });
 
   final DiaryTimelineItem item;
   final TimeFormat timeFormat;
   final bool isLast;
+  final bool showPhoto;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final emoji = moodEmoji(item.mood);
+    final neighbourhood = item.neighbourhood;
+    final locationLabel = neighbourhood == null ? item.locationLabel : '';
 
     return IntrinsicHeight(
       child: Row(
@@ -194,21 +214,41 @@ class _TimelineItemCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (item.locationLabel.isNotEmpty ||
-                          item.weatherLabel.isNotEmpty) ...[
+                      if (neighbourhood != null)
+                        NeighbourhoodHeader(
+                          place: neighbourhood,
+                          showPhoto: showPhoto,
+                          isNearby:
+                              item.eventType ==
+                              DiaryTimelineItemsTable.locationChangeEvent,
+                        ),
+                      if (item.canLoadPlacePhoto &&
+                          (neighbourhood?.photo == null ||
+                              neighbourhood?.level !=
+                                  NeighbourhoodLevel.landmark) &&
+                          item.imageLocations.isEmpty)
+                        PlacePhotoButton(timelineItemId: item.id),
+                      if (locationLabel.isNotEmpty ||
+                          item.weatherLabel.isNotEmpty ||
+                          item.transport != null) ...[
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
                           children: [
-                            if (item.locationLabel.isNotEmpty)
+                            if (locationLabel.isNotEmpty)
                               _ContextPill(
                                 icon: Icons.location_on_outlined,
-                                label: item.locationLabel,
+                                label: locationLabel,
                               ),
                             if (item.weatherLabel.isNotEmpty)
                               _ContextPill(
                                 icon: Icons.cloud_outlined,
                                 label: item.weatherLabel,
+                              ),
+                            if (item.transport case final transport?)
+                              _ContextPill(
+                                icon: Icons.directions_outlined,
+                                label: transport.label,
                               ),
                           ],
                         ),

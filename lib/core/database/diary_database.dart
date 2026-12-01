@@ -1,10 +1,47 @@
+import 'package:geolocator/geolocator.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
+import '../services/neighbourhood.dart';
 import '../utils/display_helpers.dart';
 import 'app_database.dart';
 import 'database_constants.dart';
 
+typedef PlacePhotoLocation = ({
+  int snapshotId,
+  String recordedAt,
+  double latitude,
+  double longitude,
+  double? accuracyMetres,
+  String? placeId,
+});
+
 typedef DiaryEntryMap = Map<String, Object?>;
+
+class TimelineLocation {
+  const TimelineLocation({
+    required this.recordedAt,
+    required this.latitude,
+    required this.longitude,
+    this.label = '',
+    this.pendingNeighbourhoodSnapshotId,
+  });
+
+  final DateTime recordedAt;
+  final double latitude;
+  final double longitude;
+  final String label;
+  final int? pendingNeighbourhoodSnapshotId;
+
+  bool isNewerMoveFrom(TimelineLocation previous, double minimumMetres) =>
+      recordedAt.isAfter(previous.recordedAt) &&
+      Geolocator.distanceBetween(
+            previous.latitude,
+            previous.longitude,
+            latitude,
+            longitude,
+          ) >=
+          minimumMetres;
+}
 
 class DiaryMediaInput {
   const DiaryMediaInput({required this.location, required this.type});
@@ -17,10 +54,114 @@ class DiaryMediaInput {
 ///
 /// Views never run SQL directly. They call a view model, which calls this class.
 class DiaryDatabase {
+  // Older snapshots can use the exact stationary sample that produced them.
+  static const _placePhotoAccuracy =
+      '''
+    COALESCE(location.${LocationSnapshotsTable.accuracyMetres}, (
+      SELECT MIN(sample.${LocationSamplesTable.accuracyMetres})
+      FROM ${LocationSamplesTable.name} sample
+      WHERE sample.${LocationSamplesTable.recordedAt} = location.${LocationSnapshotsTable.recordedAt}
+        AND sample.${LocationSamplesTable.latitude} = location.${LocationSnapshotsTable.latitude}
+        AND sample.${LocationSamplesTable.longitude} = location.${LocationSnapshotsTable.longitude}
+        AND sample.${LocationSamplesTable.activity} = 'stationary'
+        AND sample.${LocationSamplesTable.accuracyMetres} > 0
+    ))
+  ''';
+
+  static const _placePhotoStop =
+      '''
+    timeline.${DiaryTimelineItemsTable.source} = 'automatic'
+    AND timeline.${DiaryTimelineItemsTable.eventType} IN ('arrival', 'new_place', 'location_change')
+    AND COALESCE(place.${PlacesTable.isUserNamed}, 0) = 0
+  ''';
   // Creates a diary data-access layer backed by the shared app database.
   const DiaryDatabase(this._appDatabase);
 
   final AppDatabase _appDatabase;
+
+  static const _emptySummary =
+      '${DiaryEntriesTable.deletedAt} IS NULL AND '
+      '${DiaryEntriesTable.summaryGeneratedAt} IS NULL AND '
+      "${DiaryEntriesTable.title} = '' AND ${DiaryEntriesTable.textData} = ''";
+
+  // Reserves a completed day for one worker, with a lease for interrupted runs.
+  Future<String?> claimSummaryDay({
+    required String firstDate,
+    required String today,
+    required DateTime claimedAt,
+  }) async {
+    final database = await _appDatabase.database;
+    final expired = claimedAt.subtract(const Duration(minutes: 10));
+    return database.transaction((transaction) async {
+      final days = await transaction.query(
+        DiaryEntriesTable.name,
+        columns: [DiaryEntriesTable.date],
+        where:
+            '$_emptySummary AND ${DiaryEntriesTable.date} >= ? AND '
+            '${DiaryEntriesTable.date} < ? AND '
+            '(${DiaryEntriesTable.summaryClaimedAt} IS NULL OR '
+            '${DiaryEntriesTable.summaryClaimedAt} < ?) AND EXISTS ('
+            'SELECT 1 FROM ${DiaryTimelineItemsTable.name} timeline WHERE '
+            'timeline.${DiaryTimelineItemsTable.entryDate} = '
+            '${DiaryEntriesTable.name}.${DiaryEntriesTable.date})',
+        whereArgs: [firstDate, today, expired.toUtc().toIso8601String()],
+        orderBy: '${DiaryEntriesTable.date} DESC',
+        limit: 1,
+      );
+      if (days.isEmpty) return null;
+      final date = days.single[DiaryEntriesTable.date]! as String;
+      await transaction.update(
+        DiaryEntriesTable.name,
+        {
+          DiaryEntriesTable.summaryClaimedAt: claimedAt
+              .toUtc()
+              .toIso8601String(),
+        },
+        where: '${DiaryEntriesTable.date} = ?',
+        whereArgs: [date],
+      );
+      return date;
+    });
+  }
+
+  // Saves a generated draft only if the user left the summary blank.
+  Future<bool> saveAutomaticSummary({
+    required String date,
+    required DateTime claimedAt,
+    required String title,
+    required String summary,
+  }) async {
+    final database = await _appDatabase.database;
+    final now = _timestamp();
+    final updated = await database.update(
+      DiaryEntriesTable.name,
+      {
+        DiaryEntriesTable.title: title,
+        DiaryEntriesTable.textData: summary,
+        DiaryEntriesTable.summaryGeneratedAt: now,
+        DiaryEntriesTable.summaryClaimedAt: null,
+        DiaryEntriesTable.updatedAt: now,
+      },
+      where:
+          '$_emptySummary AND ${DiaryEntriesTable.date} = ? AND '
+          '${DiaryEntriesTable.summaryClaimedAt} = ?',
+      whereArgs: [date, claimedAt.toUtc().toIso8601String()],
+    );
+    return updated == 1;
+  }
+
+  // Releases only this worker's lease after a failed or cancelled request.
+  Future<void> releaseSummaryDay(String date, DateTime claimedAt) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      DiaryEntriesTable.name,
+      {DiaryEntriesTable.summaryClaimedAt: null},
+      where:
+          '${DiaryEntriesTable.date} = ? AND '
+          '${DiaryEntriesTable.summaryClaimedAt} = ?',
+      whereArgs: [date, claimedAt.toUtc().toIso8601String()],
+    );
+  }
 
   // Returns a saved entry or an empty editable entry when one does not exist.
   Future<DiaryEntryMap?> getEntry(String date, {bool readOnly = false}) async {
@@ -145,6 +286,116 @@ class DiaryDatabase {
     return rows.isNotEmpty;
   }
 
+  Future<TimelineLocation?> getLatestTimelineLocation(String date) async =>
+      _latestTimelineLocation(await _appDatabase.database, date);
+
+  // A fresh location can be recorded without waiting for a weather result.
+  Future<int?> saveAutomaticLocation(
+    String date,
+    TimelineLocation location, {
+    required double minimumMetres,
+    double? accuracyMetres,
+  }) async {
+    final database = await _appDatabase.database;
+    return database.transaction((transaction) async {
+      final previous = await _latestTimelineLocation(transaction, date);
+      final sameArea =
+          previous != null &&
+          previous.label.toLowerCase() == location.label.toLowerCase();
+      if (previous != null &&
+          !location.isNewerMoveFrom(
+            previous,
+            sameArea && minimumMetres < 1000 ? 1000 : minimumMetres,
+          )) {
+        return null;
+      }
+
+      final trashed = await transaction.query(
+        DiaryEntriesTable.name,
+        columns: [DiaryEntriesTable.date],
+        where:
+            '${DiaryEntriesTable.date} = ? AND ${DiaryEntriesTable.deletedAt} IS NOT NULL',
+        whereArgs: [date],
+        limit: 1,
+      );
+      if (trashed.isNotEmpty) return null;
+
+      final occurredAt = location.recordedAt.toUtc().toIso8601String();
+      final snapshotId = await transaction.insert(LocationSnapshotsTable.name, {
+        LocationSnapshotsTable.recordedAt: occurredAt,
+        LocationSnapshotsTable.latitude: location.latitude,
+        LocationSnapshotsTable.longitude: location.longitude,
+        LocationSnapshotsTable.locationLabel: location.label,
+        LocationSnapshotsTable.accuracyMetres: accuracyMetres,
+      });
+      await _ensureEntry(transaction, date);
+      final hasName = namedLocationLabel(location.label).isNotEmpty;
+      final text = hasName
+          ? previous == null
+                ? 'Near ${location.label}'
+                : 'Moved near ${location.label}'
+          : previous == null
+          ? 'Location recorded'
+          : 'Location changed';
+      await transaction.insert(DiaryTimelineItemsTable.name, {
+        DiaryTimelineItemsTable.entryDate: date,
+        DiaryTimelineItemsTable.occurredAt: occurredAt,
+        DiaryTimelineItemsTable.textData: text,
+        DiaryTimelineItemsTable.source: 'automatic',
+        DiaryTimelineItemsTable.eventType:
+            DiaryTimelineItemsTable.locationChangeEvent,
+        DiaryTimelineItemsTable.locationSnapshotId: snapshotId,
+      });
+      await _touchEntry(transaction, date);
+      return snapshotId;
+    });
+  }
+
+  Future<TimelineLocation?> _latestTimelineLocation(
+    DatabaseExecutor database,
+    String date,
+  ) async {
+    final rows = await database.rawQuery(
+      '''
+      SELECT timeline.${DiaryTimelineItemsTable.occurredAt},
+        location.${LocationSnapshotsTable.latitude},
+        location.${LocationSnapshotsTable.longitude},
+        location.${LocationSnapshotsTable.locationLabel},
+        location.${LocationSnapshotsTable.neighbourhood},
+        CASE WHEN timeline.${DiaryTimelineItemsTable.eventType} = 'location_change'
+          AND location.${LocationSnapshotsTable.neighbourhood} IS NULL
+          THEN location.${LocationSnapshotsTable.id}
+        END AS pending_neighbourhood_id
+      FROM ${DiaryTimelineItemsTable.name} timeline
+      JOIN ${LocationSnapshotsTable.name} location
+        ON location.${LocationSnapshotsTable.id} = timeline.${DiaryTimelineItemsTable.locationSnapshotId}
+      WHERE timeline.${DiaryTimelineItemsTable.entryDate} = ?
+        AND timeline.${DiaryTimelineItemsTable.source} = 'automatic'
+        AND timeline.${DiaryTimelineItemsTable.eventType} IN ('day_baseline', 'location_change', 'new_place', 'arrival')
+      ORDER BY timeline.${DiaryTimelineItemsTable.occurredAt} DESC,
+        timeline.${DiaryTimelineItemsTable.id} DESC
+      LIMIT 1
+      ''',
+      [date],
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    final occurredAt = DateTime.tryParse(
+      row[DiaryTimelineItemsTable.occurredAt]! as String,
+    );
+    if (occurredAt == null) return null;
+    return TimelineLocation(
+      recordedAt: occurredAt,
+      latitude: (row[LocationSnapshotsTable.latitude]! as num).toDouble(),
+      longitude: (row[LocationSnapshotsTable.longitude]! as num).toDouble(),
+      label:
+          Neighbourhood.decode(row[LocationSnapshotsTable.neighbourhood])
+              ?.name ??
+          row[LocationSnapshotsTable.locationLabel]! as String,
+      pendingNeighbourhoodSnapshotId: row['pending_neighbourhood_id'] as int?,
+    );
+  }
+
   // Adds an imported event once, or refreshes it when the same source is seen again.
   Future<int> saveImportedTimelineItem(
     String date, {
@@ -212,8 +463,11 @@ class DiaryDatabase {
         },
         where:
             '${DiaryTimelineItemsTable.id} = ? AND '
-            '${DiaryTimelineItemsTable.entryDate} = ?',
-        whereArgs: [id, date],
+            '${DiaryTimelineItemsTable.entryDate} = ? AND EXISTS ('
+            'SELECT 1 FROM ${DiaryEntriesTable.name} '
+            'WHERE ${DiaryEntriesTable.date} = ? AND '
+            '${DiaryEntriesTable.deletedAt} IS NULL)',
+        whereArgs: [id, date, date],
       );
       if (updated == 0) {
         throw StateError('The timeline item does not exist.');
@@ -250,8 +504,11 @@ class DiaryDatabase {
     });
   }
 
-  // Returns a day's automatic timeline in chronological order.
-  Future<List<DiaryEntryMap>> getTimelineItems(String date) async {
+  // Returns a day's active timeline, or just the requested item and its media.
+  Future<List<DiaryEntryMap>> getTimelineItems(
+    String date, {
+    int? itemId,
+  }) async {
     final database = await _appDatabase.database;
     final rows = await database.rawQuery(
       '''
@@ -262,21 +519,46 @@ class DiaryDatabase {
           NULLIF(place.${PlacesTable.nameColumn}, ''),
           ''
         ) AS location_label,
+        CASE WHEN timeline.${DiaryTimelineItemsTable.source} = 'automatic'
+          AND COALESCE(place.${PlacesTable.isUserNamed}, 0) = 0
+          THEN visit.${VisitsTable.landmarkName}
+        END AS landmark_name,
+        CASE WHEN timeline.${DiaryTimelineItemsTable.source} = 'automatic'
+          AND COALESCE(place.${PlacesTable.isUserNamed}, 0) = 0
+          THEN COALESCE(visit.${VisitsTable.neighbourhood}, location.${LocationSnapshotsTable.neighbourhood})
+        END AS neighbourhood,
+        CASE WHEN $_placePhotoStop THEN
+          location.${LocationSnapshotsTable.googlePlaceId} IS NOT NULL OR
+          $_placePhotoAccuracy BETWEEN 0.01 AND 35
+        END AS can_load_place_photo,
+        trip.${TripsTable.transportMode} AS transport_mode,
         COALESCE(weather.${WeatherSnapshotsTable.weatherLabel}, '')
           AS weather_label
       FROM ${DiaryTimelineItemsTable.name} timeline
+      INNER JOIN ${DiaryEntriesTable.name} entry
+        ON entry.${DiaryEntriesTable.date} =
+           timeline.${DiaryTimelineItemsTable.entryDate}
       LEFT JOIN ${LocationSnapshotsTable.name} location
         ON location.${LocationSnapshotsTable.id} =
            timeline.${DiaryTimelineItemsTable.locationSnapshotId}
       LEFT JOIN ${PlacesTable.name} place
         ON place.${PlacesTable.id} = timeline.${DiaryTimelineItemsTable.placeId}
+      LEFT JOIN ${VisitsTable.name} visit
+        ON visit.${VisitsTable.id} = timeline.${DiaryTimelineItemsTable.visitId}
+      LEFT JOIN ${TripsTable.name} trip
+        ON trip.${TripsTable.id} = timeline.${DiaryTimelineItemsTable.tripId}
+        AND trip.${TripsTable.endVisitId} = timeline.${DiaryTimelineItemsTable.visitId}
+        AND trip.${TripsTable.endedAt} IS NOT NULL
+        AND timeline.${DiaryTimelineItemsTable.eventType} IN ('arrival', 'new_place')
       LEFT JOIN ${WeatherSnapshotsTable.name} weather
         ON weather.${WeatherSnapshotsTable.id} =
            timeline.${DiaryTimelineItemsTable.weatherSnapshotId}
       WHERE timeline.${DiaryTimelineItemsTable.entryDate} = ?
+        AND entry.${DiaryEntriesTable.deletedAt} IS NULL
+        ${itemId == null ? '' : 'AND timeline.${DiaryTimelineItemsTable.id} = ?'}
       ORDER BY timeline.${DiaryTimelineItemsTable.occurredAt} ASC
       ''',
-      [date],
+      [date, ?itemId],
     );
     if (rows.isEmpty) return const [];
 
@@ -304,16 +586,33 @@ class DiaryDatabase {
     return rows
         .map((row) {
           final id = row[DiaryTimelineItemsTable.id]! as int;
+          final landmark = row['landmark_name'] as String?;
+          final neighbourhood = Neighbourhood.decode(row['neighbourhood']);
+          final placeName = landmark ?? neighbourhood?.name;
+          final showsNeighbourhood = const {
+            'new_place',
+            'arrival',
+            DiaryTimelineItemsTable.locationChangeEvent,
+          }.contains(row[DiaryTimelineItemsTable.eventType]);
           return {
             'id': row[DiaryTimelineItemsTable.id],
             'date': row[DiaryTimelineItemsTable.entryDate],
             'occurred_at': row[DiaryTimelineItemsTable.occurredAt],
-            'text_data': row[DiaryTimelineItemsTable.textData],
+            'text_data': _visitText(
+              row,
+              placeName,
+              isLandmark: landmark != null,
+            ),
             'mood': row[DiaryTimelineItemsTable.mood],
             'media': mediaByTimelineId[id] ?? const <DiaryEntryMap>[],
             'source': row[DiaryTimelineItemsTable.source],
-            'location_label': row['location_label'],
+            'location_label':
+                placeName ??
+                namedLocationLabel(row['location_label'] as String? ?? ''),
+            'neighbourhood': showsNeighbourhood ? neighbourhood : null,
+            'can_load_place_photo': row['can_load_place_photo'] == 1,
             'weather_label': row['weather_label'],
+            'transport_mode': row['transport_mode'],
             'event_type': row[DiaryTimelineItemsTable.eventType],
             'location_snapshot_id':
                 row[DiaryTimelineItemsTable.locationSnapshotId],
@@ -326,6 +625,84 @@ class DiaryDatabase {
           };
         })
         .toList(growable: false);
+  }
+
+  // Reads precise location data only when the user opens a photo preview.
+  Future<PlacePhotoLocation?> getPlacePhotoLocation(int itemId) async {
+    final database = await _appDatabase.database;
+    final rows = await database.rawQuery(
+      '''
+      SELECT location.*, $_placePhotoAccuracy AS photo_accuracy
+      FROM ${DiaryTimelineItemsTable.name} timeline
+      JOIN ${DiaryEntriesTable.name} entry
+        ON entry.${DiaryEntriesTable.date} = timeline.${DiaryTimelineItemsTable.entryDate}
+      JOIN ${LocationSnapshotsTable.name} location
+        ON location.${LocationSnapshotsTable.id} = timeline.${DiaryTimelineItemsTable.locationSnapshotId}
+      LEFT JOIN ${PlacesTable.name} place
+        ON place.${PlacesTable.id} = timeline.${DiaryTimelineItemsTable.placeId}
+      WHERE timeline.${DiaryTimelineItemsTable.id} = ?
+        AND entry.${DiaryEntriesTable.deletedAt} IS NULL
+        AND $_placePhotoStop
+      ''',
+      [itemId],
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    return (
+      snapshotId: row[LocationSnapshotsTable.id]! as int,
+      recordedAt: row[LocationSnapshotsTable.recordedAt]! as String,
+      latitude: (row[LocationSnapshotsTable.latitude]! as num).toDouble(),
+      longitude: (row[LocationSnapshotsTable.longitude]! as num).toDouble(),
+      accuracyMetres: (row['photo_accuracy'] as num?)?.toDouble(),
+      placeId: row[LocationSnapshotsTable.googlePlaceId] as String?,
+    );
+  }
+
+  // Keeps only the reusable ID and makes sure the source snapshot still exists.
+  Future<void> savePlacePhotoId(PlacePhotoLocation location, String id) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      LocationSnapshotsTable.name,
+      {LocationSnapshotsTable.googlePlaceId: id},
+      where:
+          '${LocationSnapshotsTable.id} = ? AND '
+          '${LocationSnapshotsTable.recordedAt} = ? AND '
+          '${LocationSnapshotsTable.latitude} = ? AND '
+          '${LocationSnapshotsTable.longitude} = ? AND '
+          '${LocationSnapshotsTable.googlePlaceId} IS NULL',
+      whereArgs: [
+        location.snapshotId,
+        location.recordedAt,
+        location.latitude,
+        location.longitude,
+      ],
+    );
+  }
+
+  // Rewords the original automatic sentence while preserving a user's edits.
+  String _visitText(
+    DiaryEntryMap row,
+    String? placeName, {
+    required bool isLandmark,
+  }) {
+    final text = row[DiaryTimelineItemsTable.textData]! as String;
+    if (placeName == null) return text;
+    final previous = row['location_label']! as String;
+    return switch (row[DiaryTimelineItemsTable.eventType]) {
+      DiaryTimelineItemsTable.locationChangeEvent
+          when text == 'Location changed' || text == 'Moved near $previous' =>
+        'Moved near $placeName',
+      DiaryTimelineItemsTable.locationChangeEvent
+          when text == 'Location recorded' || text == 'Near $previous' =>
+        'Near $placeName',
+      'new_place' when text == 'Visited a new place near $previous' =>
+        isLandmark ? 'Visited $placeName' : 'Stopped near $placeName',
+      'arrival' when text == 'Arrived at $previous' =>
+        isLandmark ? 'Arrived at $placeName' : 'Stopped near $placeName',
+      'departure' when text == 'Left $previous' =>
+        isLandmark ? 'Left $placeName' : 'Left the area near $placeName',
+      _ => text,
+    };
   }
 
   // Writes one supported entry column inside a transaction.

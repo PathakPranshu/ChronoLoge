@@ -15,12 +15,15 @@ class AppSettings {
     this.distanceUnit = DistanceUnit.kilometers,
     this.timeFormat = TimeFormat.hour24,
     this.automaticTrackingEnabled = true,
+    this.tripMotionEnabled = false,
+    this.landmarkRecognitionEnabled = false,
+    this.automaticSummariesEnabled = false,
     this.healthIntegrationEnabled = false,
     this.notificationsEnabled = false,
     this.dailyReminderEnabled = true,
     this.dailyReminderHour = 20,
     this.dailyReminderMinute = 0,
-    this.newPlacePromptsEnabled = true,
+    this.newPlacePromptsEnabled = false,
   });
 
   static const defaultAccentColorValue = 0xffa2391a;
@@ -33,6 +36,9 @@ class AppSettings {
   final DistanceUnit distanceUnit;
   final TimeFormat timeFormat;
   final bool automaticTrackingEnabled;
+  final bool tripMotionEnabled;
+  final bool landmarkRecognitionEnabled;
+  final bool automaticSummariesEnabled;
   final bool healthIntegrationEnabled;
   final bool notificationsEnabled;
   final bool dailyReminderEnabled;
@@ -49,6 +55,9 @@ class AppSettings {
     DistanceUnit? distanceUnit,
     TimeFormat? timeFormat,
     bool? automaticTrackingEnabled,
+    bool? tripMotionEnabled,
+    bool? landmarkRecognitionEnabled,
+    bool? automaticSummariesEnabled,
     bool? healthIntegrationEnabled,
     bool? notificationsEnabled,
     bool? dailyReminderEnabled,
@@ -66,6 +75,11 @@ class AppSettings {
       timeFormat: timeFormat ?? this.timeFormat,
       automaticTrackingEnabled:
           automaticTrackingEnabled ?? this.automaticTrackingEnabled,
+      tripMotionEnabled: tripMotionEnabled ?? this.tripMotionEnabled,
+      landmarkRecognitionEnabled:
+          landmarkRecognitionEnabled ?? this.landmarkRecognitionEnabled,
+      automaticSummariesEnabled:
+          automaticSummariesEnabled ?? this.automaticSummariesEnabled,
       healthIntegrationEnabled:
           healthIntegrationEnabled ?? this.healthIntegrationEnabled,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,

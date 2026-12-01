@@ -7,7 +7,9 @@ environment:
   sdk: ^3.13.4
 
 dependencies:
+  cloud_functions: ^6.5.1
   cryptography: ^2.9.0
+  device_info_plus: ^13.3.0
   firebase_auth: ^6.7.0
   firebase_core: ^4.15.0
   firebase_storage: ^13.6.0
@@ -35,6 +37,7 @@ dependencies:
   sqflite_sqlcipher: ^3.4.1
   timezone: ^0.10.1
   workmanager: ^0.10.10
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:

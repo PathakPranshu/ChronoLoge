@@ -32,6 +32,7 @@ class CloudBackupService {
        _firebaseStorage = firebaseStorage ?? FirebaseStorage.instance;
 
   static const _backupVersion = 2;
+  static const _oldestRestorableSchema = 12;
   static const _maximumMetadataBytes = 2 * 1024 * 1024;
 
   final AppDatabase appDatabase;
@@ -197,9 +198,12 @@ class CloudBackupService {
       throw StateError('The backup information is missing.');
     }
     final bundle = _decodeMetadata(metadataBytes);
+    final schema = bundle['databaseVersion'];
     if (bundle['version'] != _backupVersion ||
         bundle['firebaseUid'] != user.uid ||
-        bundle['databaseVersion'] != DatabaseConstants.version) {
+        schema is! int ||
+        schema < _oldestRestorableSchema ||
+        schema > DatabaseConstants.version) {
       throw StateError('This backup is not compatible with the current app.');
     }
     final backedUpAt = DateTime.tryParse(bundle['createdAt'] as String? ?? '');

@@ -19,6 +19,17 @@
       }
     }
   },
+  "functions": {
+    "source": "functions",
+    "ignore": [
+      "node_modules",
+      ".git",
+      ".env*",
+      ".secret.local",
+      "firebase-debug*.log",
+      "*.test.js"
+    ]
+  },
   "storage": {
     "rules": "storage.rules"
   }

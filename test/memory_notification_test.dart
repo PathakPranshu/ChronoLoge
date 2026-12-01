@@ -1,0 +1,226 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:chronologe/core/database/database_providers.dart';
+import 'package:chronologe/core/database/diary_database.dart';
+import 'package:chronologe/core/notifications/notification_service.dart';
+import 'package:chronologe/features/authentication/viewmodels/authentication_view_model.dart';
+import 'package:chronologe/features/navigation/views/app_shell.dart';
+import 'package:chronologe/features/notifications/viewmodels/notification_view_model.dart';
+import 'package:chronologe/features/settings/models/app_settings.dart';
+import 'package:chronologe/features/settings/viewmodels/settings_view_model.dart';
+import 'package:chronologe/features/today/viewmodels/today_view_model.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as path;
+
+const _userId = 'diary-owner';
+const _visitDate = '2026-10-17';
+const _itemId = 42;
+
+void main() {
+  testWidgets(
+    'a pending tap saves a photo to the original visit on an earlier date',
+    (tester) async {
+      final notifications = _TestNotifications()
+        ..tap(
+          NotificationService.timelinePayload(_userId, _visitDate, _itemId),
+        );
+      addTearDown(notifications.close);
+      final database = _TestDiaryDatabase();
+      final folder = Directory.systemTemp.createTempSync(
+        'chronologe-notification-',
+      );
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final sourceImage = File(path.join(folder.path, 'photo.png'))
+        ..writeAsBytesSync(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==',
+          ),
+        );
+      FlutterSecureStorage.setMockInitialValues({});
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/image_picker'),
+        (call) async => [sourceImage.path],
+      );
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (call) async => folder.path,
+      );
+      await tester.pumpWidget(_app(notifications, database));
+      await tester.pumpAndSettle();
+
+      expect(database.lookups, [(dateKey: _visitDate, itemId: _itemId)]);
+      expect(find.text('13:00'), findsOneWidget);
+      expect(find.text('17th October 2026'), findsOneWidget);
+      expect(find.text('Visited the museum'), findsOneWidget);
+      expect(find.byTooltip('Add images'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Add images'));
+      await tester.pump();
+      await tester.enterText(
+        find.byType(TextField).first,
+        'Visited the museum with friends',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      // Let file I/O finish while pumping the widget's pending callbacks.
+      for (var attempt = 0; database.saved == null && attempt < 50; attempt++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pumpAndSettle();
+
+      expect(database.saved, (dateKey: _visitDate, itemId: _itemId));
+      expect(database.savedText, 'Visited the museum with friends');
+      final savedPhoto = File(database.savedMedia.single.location);
+      expect(
+        savedPhoto.parent.path,
+        path.join(folder.path, 'diary_images', _visitDate, 'snippets'),
+      );
+      expect(
+        ascii.decode(savedPhoto.readAsBytesSync().take(4).toList()),
+        'CLM1',
+      );
+      expect(find.byTooltip('Close snippet'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'handles taps while open and skips unavailable or other-account entries',
+    (tester) async {
+      final notifications = _TestNotifications();
+      addTearDown(notifications.close);
+      final database = _TestDiaryDatabase();
+      await tester.pumpWidget(_app(notifications, database));
+      await tester.pumpAndSettle();
+
+      notifications.tap(
+        NotificationService.timelinePayload('other-user', _visitDate, _itemId),
+      );
+      await tester.pumpAndSettle();
+      expect(database.lookups, isEmpty);
+
+      notifications.tap(
+        NotificationService.timelinePayload(_userId, _visitDate, 99),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('This timeline entry is unavailable.'), findsOneWidget);
+      expect(find.byTooltip('Close snippet'), findsNothing);
+
+      notifications.tap(
+        NotificationService.timelinePayload(_userId, _visitDate, _itemId),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('13:00'), findsOneWidget);
+      expect(find.byTooltip('Close snippet'), findsOneWidget);
+    },
+  );
+}
+
+Widget _app(NotificationService notifications, DiaryDatabase database) {
+  return ProviderScope(
+    overrides: [
+      notificationServiceProvider.overrideWithValue(notifications),
+      diaryDatabaseProvider.overrideWithValue(database),
+      authenticatedUserProvider.overrideWith((ref) => Stream.value(null)),
+      settingsViewModelProvider.overrideWith(_TestSettings.new),
+      todayViewModelProvider.overrideWith(_TestToday.new),
+    ],
+    child: const MaterialApp(home: AppShell(userId: _userId)),
+  );
+}
+
+class _TestNotifications extends Fake implements NotificationService {
+  final _taps = StreamController<String>.broadcast();
+  String? _pending;
+
+  @override
+  Stream<String> get payloads => _taps.stream;
+
+  @override
+  String? takePendingPayload() {
+    final payload = _pending;
+    _pending = null;
+    return payload;
+  }
+
+  void tap(String payload) {
+    _pending = payload;
+    _taps.add(payload);
+  }
+
+  Future<void> close() => _taps.close();
+}
+
+class _TestDiaryDatabase extends Fake implements DiaryDatabase {
+  final lookups = <({String dateKey, int? itemId})>[];
+  ({String dateKey, int itemId})? saved;
+  String? savedText;
+  List<DiaryMediaInput> savedMedia = [];
+
+  @override
+  Future<List<DiaryEntryMap>> getAllEntriesNewestFirst() async => [];
+
+  @override
+  Future<List<DiaryEntryMap>> getMonthData(int year, int month) async =>
+      List.filled(DateTime(year, month + 1, 0).day, const {'entry': null});
+
+  @override
+  Future<List<String>> deleteExpiredTrash() async => [];
+
+  @override
+  Future<List<DiaryEntryMap>> getTimelineItems(
+    String date, {
+    int? itemId,
+  }) async {
+    lookups.add((dateKey: date, itemId: itemId));
+    if (date != _visitDate || itemId != _itemId) return [];
+    return [
+      {
+        'id': _itemId,
+        'occurred_at': DateTime(2026, 10, 17, 13).toUtc().toIso8601String(),
+        'text_data': 'Visited the museum',
+        'location_label': 'The museum',
+      },
+    ];
+  }
+
+  @override
+  Future<void> updateTimelineItem(
+    int id, {
+    required String date,
+    required String textData,
+    required String mood,
+    required List<DiaryMediaInput> media,
+  }) async {
+    saved = (dateKey: date, itemId: id);
+    savedText = textData;
+    savedMedia = media;
+  }
+}
+
+class _TestSettings extends SettingsViewModel {
+  @override
+  Future<AppSettings> build() async => const AppSettings();
+}
+
+class _TestToday extends TodayViewModel {
+  @override
+  Future<TodayState> build() async => const TodayState(
+    dateKey: '2026-10-18',
+    dateLabel: '18th October 2026',
+    title: '',
+    text: '',
+    mood: '',
+    imageLocations: [],
+    voiceMemoLocations: [],
+    timelineItems: [],
+  );
+}

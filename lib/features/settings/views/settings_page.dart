@@ -164,7 +164,92 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               icon: Icons.auto_awesome_outlined,
               isExpanded: _openSection == _SettingsSection.automaticDiary,
               onTap: () => _toggleSection(_SettingsSection.automaticDiary),
-              child: const _BackgroundLocationCard(),
+              child: Column(
+                children: [
+                  const _BackgroundLocationCard(),
+                  Card(
+                    child: SwitchListTile.adaptive(
+                      secondary: const Icon(Icons.directions_outlined),
+                      title: const Text('Improve travel detection'),
+                      subtitle: const Text(
+                        'Use your phone’s motion activity to recognize walking, cycling, or vehicle trips.',
+                      ),
+                      value: settings.tripMotionEnabled,
+                      onChanged: (enabled) async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final viewModel = ref.read(
+                          settingsViewModelProvider.notifier,
+                        );
+                        try {
+                          if (!await viewModel.setTripMotionEnabled(enabled) &&
+                              messenger.mounted) {
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Motion access is unavailable. Trips will use GPS.',
+                                ),
+                              ),
+                            );
+                          }
+                        } catch (_) {
+                          if (messenger.mounted) {
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Could not save the travel detection setting.',
+                                ),
+                              ),
+                            );
+                          }
+                        }
+                      },
+                    ),
+                  ),
+                  Card(
+                    child: SwitchListTile.adaptive(
+                      secondary: const Icon(Icons.place_outlined),
+                      title: const Text('Neighbourhoods'),
+                      subtitle: const Text(
+                        'Share stop coordinates with Wikimedia for public place details. '
+                        'Opening a place photo can also look up the stop in Google Maps.',
+                      ),
+                      value: settings.landmarkRecognitionEnabled,
+                      onChanged: (enabled) => ref
+                          .read(settingsViewModelProvider.notifier)
+                          .setLandmarkRecognitionEnabled(enabled),
+                    ),
+                  ),
+                  Card(
+                    child: SwitchListTile.adaptive(
+                      title: const Text('Automatic AI summaries'),
+                      subtitle: const Text(
+                        'After midnight, send the completed day’s timeline to Gemini for a draft. '
+                        'News interests can add a short snippet with sources.',
+                      ),
+                      value: settings.automaticSummariesEnabled,
+                      onChanged: signedInUser == null
+                          ? null
+                          : (enabled) async {
+                              try {
+                                await ref
+                                    .read(settingsViewModelProvider.notifier)
+                                    .setAutomaticSummariesEnabled(enabled);
+                              } catch (_) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Could not save the summary setting.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                    ),
+                  ),
+                ],
+              ),
             ),
             _CollapsibleSettingsSection(
               title: 'Notifications',
@@ -192,7 +277,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Add topics you would like ChronoLoge to follow.',
+                        'Add topics for the news snippet in automatic diary summaries.',
                       ),
                       const SizedBox(height: 14),
                       TextField(
@@ -726,7 +811,9 @@ class _NotificationsCard extends ConsumerWidget {
             SwitchListTile.adaptive(
               secondary: const Icon(Icons.add_a_photo_outlined),
               title: const Text('New place prompts'),
-              subtitle: const Text('Suggest taking a photo at a new place'),
+              subtitle: const Text(
+                'Share new stop coordinates with Google Places to suggest photos at reviewed venues',
+              ),
               value: preferences.newPlacesEnabled,
               onChanged: (value) => ref
                   .read(notificationViewModelProvider.notifier)

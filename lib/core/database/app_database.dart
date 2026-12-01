@@ -12,13 +12,24 @@ import 'database_key_provider.dart';
 /// This file only creates tables and handles schema versions. Feature-specific
 /// queries live in DiaryDatabase, TrackingDatabase, and SettingsDatabase.
 class AppDatabase {
-  AppDatabase({DatabaseKeyProvider? keyProvider})
+  AppDatabase({DatabaseKeyProvider? keyProvider, this.singleInstance = true})
     : _keyProvider = keyProvider ?? DatabaseKeyProvider();
 
   final DatabaseKeyProvider _keyProvider;
+  final bool singleInstance;
   Future<Database>? _databaseFuture;
 
-  Future<Database> get database => _databaseFuture ??= _open();
+  Future<Database> get database {
+    final pending = _databaseFuture;
+    if (pending != null) return pending;
+
+    late final Future<Database> opening;
+    opening = _open().onError((Object error, StackTrace stackTrace) {
+      if (identical(_databaseFuture, opening)) _databaseFuture = null;
+      Error.throwWithStackTrace(error, stackTrace);
+    });
+    return _databaseFuture = opening;
+  }
 
   Future<String> get filePath async {
     final databasePath = await getDatabasesPath();
@@ -35,6 +46,7 @@ class AppDatabase {
       fullPath,
       password: password,
       version: DatabaseConstants.version,
+      singleInstance: singleInstance,
       onConfigure: (database) async {
         await database.execute('PRAGMA foreign_keys = ON');
       },
@@ -126,7 +138,9 @@ class AppDatabase {
         ${DiaryEntriesTable.mood} TEXT NOT NULL DEFAULT '',
         ${DiaryEntriesTable.createdAt} TEXT NOT NULL,
         ${DiaryEntriesTable.updatedAt} TEXT NOT NULL,
-        ${DiaryEntriesTable.deletedAt} TEXT
+        ${DiaryEntriesTable.deletedAt} TEXT,
+        ${DiaryEntriesTable.summaryClaimedAt} TEXT,
+        ${DiaryEntriesTable.summaryGeneratedAt} TEXT
       )
     ''');
 
@@ -149,22 +163,58 @@ class AppDatabase {
     int newVersion,
   ) async {
     if (oldVersion < 10) {
-      final columns = await database.rawQuery(
-        'PRAGMA table_info(${DiaryEntriesTable.name})',
-      );
-      final hasDeletedAt = columns.any(
-        (column) => column['name'] == DiaryEntriesTable.deletedAt,
-      );
-      if (!hasDeletedAt) {
-        await database.execute(
-          'ALTER TABLE ${DiaryEntriesTable.name} '
-          'ADD COLUMN ${DiaryEntriesTable.deletedAt} TEXT',
-        );
-      }
+      await _addMissingTextColumns(database, DiaryEntriesTable.name, [
+        DiaryEntriesTable.deletedAt,
+      ]);
       await database.execute('''
         CREATE INDEX IF NOT EXISTS diary_entries_deleted_at_idx
         ON ${DiaryEntriesTable.name} (${DiaryEntriesTable.deletedAt})
       ''');
+    }
+    if (oldVersion < 11) {
+      await _addMissingTextColumns(database, DiaryEntriesTable.name, [
+        DiaryEntriesTable.summaryClaimedAt,
+        DiaryEntriesTable.summaryGeneratedAt,
+      ]);
+    }
+    if (oldVersion < 12) {
+      await _addMissingTextColumns(database, VisitsTable.name, [
+        VisitsTable.landmarkName,
+      ]);
+    }
+    if (oldVersion < 13) {
+      await _addMissingTextColumns(database, VisitsTable.name, [
+        VisitsTable.neighbourhood,
+      ]);
+    }
+    if (oldVersion < 14) {
+      await _addMissingTextColumns(database, LocationSnapshotsTable.name, [
+        LocationSnapshotsTable.neighbourhood,
+      ]);
+    }
+    if (oldVersion < 15) {
+      await database.execute('''
+        ALTER TABLE ${LocationSnapshotsTable.name}
+        ADD COLUMN ${LocationSnapshotsTable.accuracyMetres} REAL
+      ''');
+      await _addMissingTextColumns(database, LocationSnapshotsTable.name, [
+        LocationSnapshotsTable.googlePlaceId,
+      ]);
+    }
+  }
+
+  // Some earlier builds already have these columns at a lower schema version.
+  Future<void> _addMissingTextColumns(
+    Database database,
+    String table,
+    List<String> columns,
+  ) async {
+    final existing = await database.rawQuery('PRAGMA table_info($table)');
+    final names = existing.map((column) => column['name']).toSet();
+    for (final column in columns) {
+      if (!names.contains(column)) {
+        await database.execute('ALTER TABLE $table ADD COLUMN $column TEXT');
+      }
     }
   }
 
@@ -297,7 +347,10 @@ class AppDatabase {
         ${LocationSnapshotsTable.recordedAt} TEXT NOT NULL,
         ${LocationSnapshotsTable.latitude} REAL NOT NULL,
         ${LocationSnapshotsTable.longitude} REAL NOT NULL,
-        ${LocationSnapshotsTable.locationLabel} TEXT NOT NULL DEFAULT ''
+        ${LocationSnapshotsTable.locationLabel} TEXT NOT NULL DEFAULT '',
+        ${LocationSnapshotsTable.neighbourhood} TEXT,
+        ${LocationSnapshotsTable.accuracyMetres} REAL,
+        ${LocationSnapshotsTable.googlePlaceId} TEXT
       )
     ''');
 
@@ -341,6 +394,8 @@ class AppDatabase {
         ${VisitsTable.longitude} REAL NOT NULL,
         ${VisitsTable.confidence} REAL NOT NULL DEFAULT 0,
         ${VisitsTable.isFirstVisit} INTEGER NOT NULL DEFAULT 0,
+        ${VisitsTable.landmarkName} TEXT,
+        ${VisitsTable.neighbourhood} TEXT,
         FOREIGN KEY (${VisitsTable.placeId})
           REFERENCES ${PlacesTable.name} (${PlacesTable.id})
           ON DELETE SET NULL
@@ -437,7 +492,7 @@ class AppDatabase {
 
   Future<void> _seedTrackingSettings(Database database) async {
     const values = {
-      'automatic_tracking_enabled': 'true',
+      DiarySettingsKeys.automaticTracking: 'true',
       'location_retention_days': '14',
       'weather_refresh_minutes': '60',
     };

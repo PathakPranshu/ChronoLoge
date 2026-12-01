@@ -60,3 +60,11 @@ String _ordinalSuffix(int day) {
   if (day % 10 == 3) return 'rd';
   return 'th';
 }
+
+// Leaves raw GPS fixes out of the labels shown to the user.
+String namedLocationLabel(String location) {
+  final label = location.trim();
+  return RegExp(r'^[+-]?\d+(?:\.\d+)?,\s*[+-]?\d+(?:\.\d+)?$').hasMatch(label)
+      ? ''
+      : label;
+}

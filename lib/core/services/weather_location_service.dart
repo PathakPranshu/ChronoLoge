@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 
+import 'location_accuracy.dart';
 import 'open_meteo_weather_service.dart';
 
 /// Location text and weather data shown at the top of Today.
@@ -43,12 +44,10 @@ class WeatherLocationService {
       );
     }
 
-    var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
+    // Today can use an existing grant. Onboarding or Settings asks for access.
+    final permission = await Geolocator.checkPermission();
+    if (permission != LocationPermission.always &&
+        permission != LocationPermission.whileInUse) {
       return const WeatherLocation(
         location: 'Location permission needed',
         weather: 'Weather unavailable',
@@ -58,9 +57,9 @@ class WeatherLocationService {
     late final Position position;
     try {
       position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.low,
-          timeLimit: Duration(seconds: 12),
+        locationSettings: await locationFixSettings(
+          LocationAccuracy.low,
+          const Duration(seconds: 12),
         ),
       );
     } catch (_) {

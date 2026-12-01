@@ -1,7 +1,19 @@
 // Table and column names live here to prevent spelling mistakes in SQL.
 abstract final class DatabaseConstants {
   static const name = 'chronologe.db';
-  static const version = 10;
+  static const version = 15;
+}
+
+abstract final class DiarySettingsKeys {
+  static const automaticTracking = 'automatic_tracking_enabled';
+  static const mode = 'diary_mode';
+  static const reviewedVenuePrompts = 'reviewed_venue_prompts_enabled';
+  static const landmarkRecognition = 'landmark_recognition_enabled';
+  static const tripMotionStart = 'trip_motion_start';
+  static const newsInterests = 'news_interests';
+
+  static String automaticSummaryStart(String userId) =>
+      'automatic_summary_start_$userId';
 }
 
 abstract final class DiaryEntriesTable {
@@ -13,6 +25,8 @@ abstract final class DiaryEntriesTable {
   static const createdAt = 'created_at';
   static const updatedAt = 'updated_at';
   static const deletedAt = 'deleted_at';
+  static const summaryClaimedAt = 'summary_claimed_at';
+  static const summaryGeneratedAt = 'summary_generated_at';
 }
 
 // Media belongs to a diary summary or to one timeline item.
@@ -44,6 +58,8 @@ abstract final class DiaryTimelineItemsTable {
   static const tripId = 'trip_id';
   static const weatherSnapshotId = 'weather_snapshot_id';
   static const confidence = 'confidence';
+
+  static const locationChangeEvent = 'location_change';
 }
 
 // These snapshots keep historic diary locations after raw samples are deleted.
@@ -54,6 +70,9 @@ abstract final class LocationSnapshotsTable {
   static const latitude = 'latitude';
   static const longitude = 'longitude';
   static const locationLabel = 'location_label';
+  static const neighbourhood = 'neighbourhood';
+  static const accuracyMetres = 'accuracy_m';
+  static const googlePlaceId = 'google_place_id';
 }
 
 // These raw samples are temporary and help detect visits and trips.
@@ -95,6 +114,8 @@ abstract final class VisitsTable {
   static const longitude = 'longitude';
   static const confidence = 'confidence';
   static const isFirstVisit = 'is_first_visit';
+  static const landmarkName = 'landmark_name';
+  static const neighbourhood = 'neighbourhood';
 }
 
 abstract final class TripsTable {

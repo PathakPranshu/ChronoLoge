@@ -2,7 +2,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/database_constants.dart';
 import '../../../core/database/database_providers.dart';
+import '../../../core/services/landmark_recognition_service.dart';
 import '../../../core/services/media_encryption_provider.dart';
+import '../../../core/services/neighbourhood.dart';
+import '../../../core/services/trip_transport.dart';
 import '../../search/viewmodels/search_view_model.dart';
 import 'entries_view_model.dart';
 import 'trash_view_model.dart';
@@ -29,6 +32,9 @@ class DiaryTimelineItem {
     required this.locationLabel,
     required this.weatherLabel,
     required this.eventType,
+    this.transport,
+    this.neighbourhood,
+    this.canLoadPlacePhoto = false,
   });
 
   final int id;
@@ -40,6 +46,9 @@ class DiaryTimelineItem {
   final String locationLabel;
   final String weatherLabel;
   final String eventType;
+  final TripTransport? transport;
+  final Neighbourhood? neighbourhood;
+  final bool canLoadPlacePhoto;
 
   factory DiaryTimelineItem.fromMap(Map<String, Object?> map) {
     final media = (map['media'] as List<Object?>? ?? const [])
@@ -64,6 +73,9 @@ class DiaryTimelineItem {
       locationLabel: map['location_label'] as String? ?? '',
       weatherLabel: map['weather_label'] as String? ?? '',
       eventType: map['event_type'] as String? ?? '',
+      transport: TripTransport.fromStorage(map['transport_mode'] as String?),
+      neighbourhood: map['neighbourhood'] as Neighbourhood?,
+      canLoadPlacePhoto: map['can_load_place_photo'] == true,
     );
   }
 }
@@ -88,6 +100,10 @@ class DiaryViewModel extends AsyncNotifier<DiaryViewState> {
   }
 
   Future<void> refresh() async {
+    await ref
+        .read(landmarkRecognitionServiceProvider)
+        .enrichLocationsForDay(dateKey);
+    if (!ref.mounted) return;
     ref.invalidateSelf();
     await future;
   }

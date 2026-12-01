@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/widgets.dart';
@@ -7,8 +8,10 @@ import '../database/app_database.dart';
 import '../database/diary_database.dart';
 import '../database/settings_database.dart';
 import '../database/tracking_database.dart';
+import 'automatic_diary_summary_service.dart';
 import 'background_location_service.dart';
 import 'diagnostic_log_service.dart';
+import 'landmark_recognition_service.dart';
 
 const hourlyTimelineTask = 'com.example.chronologe.hourlyTimeline';
 
@@ -30,14 +33,21 @@ void backgroundTaskDispatcher() {
       return true;
     }
 
-    final appDatabase = AppDatabase();
+    // The worker owns this connection and can close it without stopping the UI.
+    final appDatabase = AppDatabase(singleInstance: false);
     try {
-      final service = BackgroundLocationService(
-        TrackingDatabase(appDatabase),
-        DiaryDatabase(appDatabase),
-        SettingsDatabase(appDatabase),
-      );
-      final succeeded = await service.runScheduledCheck();
+      final diary = DiaryDatabase(appDatabase);
+      final settings = SettingsDatabase(appDatabase);
+      final tracking = TrackingDatabase(appDatabase);
+      final service = BackgroundLocationService(tracking, diary, settings);
+      final (succeeded, _) = await (
+        service.runScheduledCheck(),
+        AutomaticDiarySummaryService(
+          diary,
+          settings,
+          LandmarkRecognitionService(tracking, settings),
+        ).generatePendingDay(),
+      ).wait;
       await DiagnosticLogService.record(
         'worker',
         'Background check finished; succeeded=$succeeded',

@@ -1,5 +1,6 @@
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
+import '../services/neighbourhood.dart';
 import 'app_database.dart';
 import 'database_constants.dart';
 
@@ -77,6 +78,7 @@ class TrackingDatabase {
     required double latitude,
     required double longitude,
     required String locationLabel,
+    double? accuracyMetres,
   }) async {
     final database = await _appDatabase.database;
     return database.insert(LocationSnapshotsTable.name, {
@@ -84,6 +86,7 @@ class TrackingDatabase {
       LocationSnapshotsTable.latitude: latitude,
       LocationSnapshotsTable.longitude: longitude,
       LocationSnapshotsTable.locationLabel: locationLabel.trim(),
+      LocationSnapshotsTable.accuracyMetres: accuracyMetres,
     });
   }
 
@@ -228,6 +231,120 @@ class TrackingDatabase {
       limit: 1,
     );
     return rows.isEmpty ? null : rows.single;
+  }
+
+  // Finds saved stops that still need place context.
+  Future<List<TrackingRow>> getVisitsWithoutNeighbourhood(String date) async {
+    final database = await _appDatabase.database;
+    return database.rawQuery(
+      '''
+      SELECT DISTINCT visit.${VisitsTable.id},
+        visit.${VisitsTable.latitude}, visit.${VisitsTable.longitude},
+        visit.${VisitsTable.landmarkName}
+      FROM ${DiaryTimelineItemsTable.name} timeline
+      JOIN ${DiaryEntriesTable.name} entry
+        ON entry.${DiaryEntriesTable.date} = timeline.${DiaryTimelineItemsTable.entryDate}
+      JOIN ${VisitsTable.name} visit
+        ON visit.${VisitsTable.id} = timeline.${DiaryTimelineItemsTable.visitId}
+      LEFT JOIN ${PlacesTable.name} place
+        ON place.${PlacesTable.id} = visit.${VisitsTable.placeId}
+      WHERE timeline.${DiaryTimelineItemsTable.entryDate} = ?
+        AND entry.${DiaryEntriesTable.deletedAt} IS NULL
+        AND timeline.${DiaryTimelineItemsTable.source} = 'automatic'
+        AND timeline.${DiaryTimelineItemsTable.eventType} IN ('new_place', 'arrival', 'departure')
+        AND visit.${VisitsTable.neighbourhood} IS NULL
+        AND COALESCE(place.${PlacesTable.isUserNamed}, 0) = 0
+      ORDER BY visit.${VisitsTable.arrivedAt}
+      LIMIT 4
+      ''',
+      [date],
+    );
+  }
+
+  // Older movement rows can use a stationary reading saved with that same fix.
+  Future<List<TrackingRow>> getStopsWithoutNeighbourhood(String date) async {
+    final database = await _appDatabase.database;
+    return database.rawQuery(
+      '''
+      SELECT DISTINCT location.${LocationSnapshotsTable.id},
+        location.${LocationSnapshotsTable.latitude},
+        location.${LocationSnapshotsTable.longitude},
+        sample.${LocationSamplesTable.accuracyMetres}
+      FROM ${DiaryTimelineItemsTable.name} timeline
+      JOIN ${DiaryEntriesTable.name} entry
+        ON entry.${DiaryEntriesTable.date} = timeline.${DiaryTimelineItemsTable.entryDate}
+      JOIN ${LocationSnapshotsTable.name} location
+        ON location.${LocationSnapshotsTable.id} = timeline.${DiaryTimelineItemsTable.locationSnapshotId}
+      JOIN ${LocationSamplesTable.name} sample
+        ON sample.${LocationSamplesTable.recordedAt} = location.${LocationSnapshotsTable.recordedAt}
+        AND sample.${LocationSamplesTable.latitude} = location.${LocationSnapshotsTable.latitude}
+        AND sample.${LocationSamplesTable.longitude} = location.${LocationSnapshotsTable.longitude}
+      WHERE timeline.${DiaryTimelineItemsTable.entryDate} = ?
+        AND entry.${DiaryEntriesTable.deletedAt} IS NULL
+        AND timeline.${DiaryTimelineItemsTable.source} = 'automatic'
+        AND timeline.${DiaryTimelineItemsTable.eventType} = 'location_change'
+        AND location.${LocationSnapshotsTable.neighbourhood} IS NULL
+        AND sample.${LocationSamplesTable.activity} = 'stationary'
+        AND sample.${LocationSamplesTable.accuracyMetres} > 0
+        AND sample.${LocationSamplesTable.accuracyMetres} <= 180
+      ORDER BY timeline.${DiaryTimelineItemsTable.occurredAt} DESC
+      LIMIT 3
+      ''',
+      [date],
+    );
+  }
+
+  Future<bool> saveLocationNeighbourhood(
+    int snapshotId,
+    Neighbourhood neighbourhood,
+  ) async {
+    final database = await _appDatabase.database;
+    final updated = await database.update(
+      LocationSnapshotsTable.name,
+      {LocationSnapshotsTable.neighbourhood: neighbourhood.encode()},
+      where:
+          '${LocationSnapshotsTable.id} = ? AND ${LocationSnapshotsTable.neighbourhood} IS NULL',
+      whereArgs: [snapshotId],
+    );
+    return updated > 0;
+  }
+
+  // Saves the matched place and its public context on the visit.
+  Future<bool> saveVisitNeighbourhood(
+    int visitId,
+    Neighbourhood neighbourhood,
+  ) async {
+    final database = await _appDatabase.database;
+    return database.transaction((transaction) async {
+      final rows = await transaction.query(
+        VisitsTable.name,
+        columns: [VisitsTable.neighbourhood, VisitsTable.landmarkName],
+        where: '${VisitsTable.id} = ?',
+        whereArgs: [visitId],
+      );
+      if (rows.isEmpty) return false;
+      final existing = Neighbourhood.decode(
+        rows.single[VisitsTable.neighbourhood],
+      );
+      final landmark = neighbourhood.level == NeighbourhoodLevel.landmark;
+      if (existing != null &&
+          existing.level.index <= neighbourhood.level.index) {
+        return false;
+      }
+      if (!landmark && rows.single[VisitsTable.landmarkName] != null) {
+        return false;
+      }
+      final updated = await transaction.update(
+        VisitsTable.name,
+        {
+          VisitsTable.neighbourhood: neighbourhood.encode(),
+          if (landmark) VisitsTable.landmarkName: neighbourhood.name,
+        },
+        where: '${VisitsTable.id} = ?',
+        whereArgs: [visitId],
+      );
+      return updated > 0;
+    });
   }
 
   // Starts a detected trip and returns its identifier.

@@ -2,8 +2,12 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/database/database_constants.dart';
 import '../../../core/database/database_providers.dart';
 import '../../../core/database/settings_database.dart';
+import '../../../core/services/trip_motion_service.dart';
+import '../../../core/utils/display_helpers.dart';
+import '../../authentication/viewmodels/authentication_view_model.dart';
 import '../models/app_settings.dart';
 
 final settingsViewModelProvider =
@@ -16,38 +20,40 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
   static const _themeKey = 'theme_mode';
   static const _accentKey = 'accent_color';
   static const _backupsKey = 'backups_enabled';
-  static const _newsInterestsKey = 'news_interests';
   static const _temperatureUnitKey = 'temperature_unit';
   static const _distanceUnitKey = 'distance_unit';
   static const _timeFormatKey = 'time_format';
-  static const _automaticTrackingKey = 'automatic_tracking_enabled';
   static const _healthIntegrationKey = 'health_integration_enabled';
   static const _notificationsKey = 'notifications_enabled';
   static const _dailyReminderKey = 'daily_reminder_enabled';
   static const _dailyReminderHourKey = 'daily_reminder_hour';
   static const _dailyReminderMinuteKey = 'daily_reminder_minute';
-  static const _newPlacePromptsKey = 'new_place_prompts_enabled';
 
   SettingsDatabase get _database => ref.read(settingsDatabaseProvider);
 
   @override
   Future<AppSettings> build() async {
     final database = ref.watch(settingsDatabaseProvider);
+    final userId = ref.watch(authenticatedUserProvider).value?.uid;
     final values = await Future.wait([
       database.getSetting(_themeKey),
       database.getSetting(_accentKey),
       database.getSetting(_backupsKey),
-      database.getSetting(_newsInterestsKey),
+      database.getSetting(DiarySettingsKeys.newsInterests),
       database.getSetting(_temperatureUnitKey),
       database.getSetting(_distanceUnitKey),
       database.getSetting(_timeFormatKey),
-      database.getSetting(_automaticTrackingKey),
+      database.getSetting(DiarySettingsKeys.automaticTracking),
       database.getSetting(_healthIntegrationKey),
       database.getSetting(_notificationsKey),
       database.getSetting(_dailyReminderKey),
       database.getSetting(_dailyReminderHourKey),
       database.getSetting(_dailyReminderMinuteKey),
-      database.getSetting(_newPlacePromptsKey),
+      database.getSetting(DiarySettingsKeys.reviewedVenuePrompts),
+      database.getSetting(DiarySettingsKeys.landmarkRecognition),
+      database.getSetting(DiarySettingsKeys.tripMotionStart),
+      if (userId != null)
+        database.getSetting(DiarySettingsKeys.automaticSummaryStart(userId)),
     ]);
 
     return AppSettings(
@@ -71,8 +77,55 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
       dailyReminderEnabled: values[10] != 'false',
       dailyReminderHour: _validHour(values[11]),
       dailyReminderMinute: _validMinute(values[12]),
-      newPlacePromptsEnabled: values[13] != 'false',
+      newPlacePromptsEnabled: values[13] == 'true',
+      landmarkRecognitionEnabled: values[14] == 'true',
+      tripMotionEnabled: DateTime.tryParse(values[15] ?? '') != null,
+      automaticSummariesEnabled:
+          userId != null && (values[16]?.isNotEmpty ?? false),
     );
+  }
+
+  // Records when permission was granted so older motion history stays unread.
+  Future<bool> setTripMotionEnabled(bool enabled) async {
+    if (enabled && !await const TripMotionService().requestAccess()) {
+      return false;
+    }
+    if (!ref.mounted) return false;
+    await _writeSetting(
+      DiarySettingsKeys.tripMotionStart,
+      enabled ? DateTime.now().toUtc().toIso8601String() : '',
+    );
+    if (ref.mounted) {
+      state = AsyncData(
+        state.requireValue.copyWith(tripMotionEnabled: enabled),
+      );
+    }
+    return true;
+  }
+
+  // Saves whether confirmed stop coordinates may be sent to Wikimedia.
+  Future<void> setLandmarkRecognitionEnabled(bool enabled) async {
+    await _writeSetting(
+      DiarySettingsKeys.landmarkRecognition,
+      enabled.toString(),
+    );
+    state = AsyncData(
+      state.requireValue.copyWith(landmarkRecognitionEnabled: enabled),
+    );
+  }
+
+  Future<void> setAutomaticSummariesEnabled(bool enabled) async {
+    final userId = ref.read(authenticatedUserProvider).value?.uid;
+    if (userId == null) return;
+    await _writeSetting(
+      DiarySettingsKeys.automaticSummaryStart(userId),
+      enabled ? formatDateKey(DateTime.now()) : '',
+    );
+    if (ref.read(authenticatedUserProvider).value?.uid == userId) {
+      state = AsyncData(
+        state.requireValue.copyWith(automaticSummariesEnabled: enabled),
+      );
+    }
   }
 
   Future<void> setDarkMode(bool enabled) async {
@@ -131,7 +184,10 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
     final current = state.requireValue;
     state = AsyncData(current.copyWith(automaticTrackingEnabled: enabled));
     try {
-      await _writeSetting(_automaticTrackingKey, enabled.toString());
+      await _writeSetting(
+        DiarySettingsKeys.automaticTracking,
+        enabled.toString(),
+      );
     } catch (_) {
       state = AsyncData(current);
       rethrow;
@@ -181,7 +237,10 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
 
   // Saves whether first visits may show a photo prompt.
   Future<void> setNewPlacePromptsEnabled(bool enabled) async {
-    await _writeSetting(_newPlacePromptsKey, enabled.toString());
+    await _writeSetting(
+      DiarySettingsKeys.reviewedVenuePrompts,
+      enabled.toString(),
+    );
     state = AsyncData(
       state.requireValue.copyWith(newPlacePromptsEnabled: enabled),
     );
@@ -208,7 +267,7 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
   }
 
   Future<void> _setNewsInterests(List<String> interests) async {
-    await _writeSetting(_newsInterestsKey, jsonEncode(interests));
+    await _writeSetting(DiarySettingsKeys.newsInterests, jsonEncode(interests));
     state = AsyncData(state.requireValue.copyWith(newsInterests: interests));
   }
 

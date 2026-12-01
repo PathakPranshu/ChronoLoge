@@ -8,10 +8,12 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../../core/constants/media_constants.dart';
 import '../../../core/database/database_providers.dart';
+import '../../../core/services/automatic_diary_summary_service.dart';
 import '../../../core/services/media_encryption_provider.dart';
 import '../../../core/services/media_encryption_service.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/utils/file_helpers.dart';
+import 'diary_view_model.dart';
 
 final diaryEntryViewModelProvider = AsyncNotifierProvider.autoDispose
     .family<DiaryEntryViewModel, DiaryEntryState, String>(
@@ -114,6 +116,16 @@ class DiaryEntryViewModel extends AsyncNotifier<DiaryEntryState> {
 
   void setMood(String mood) {
     state = AsyncData(state.requireValue.copyWith(mood: mood));
+  }
+
+  Future<DiarySummaryDraft?> generateSummary() async {
+    try {
+      return await ref
+          .read(automaticDiarySummaryServiceProvider)
+          .generateDraftForDate(dateKey);
+    } finally {
+      if (ref.mounted) ref.invalidate(diaryViewModelProvider(dateKey));
+    }
   }
 
   Future<void> pickImages() async {

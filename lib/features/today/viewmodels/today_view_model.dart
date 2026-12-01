@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
@@ -12,8 +13,11 @@ import '../../../core/database/database_constants.dart';
 import '../../../core/database/diary_database.dart';
 import '../../../core/database/settings_database.dart';
 import '../../../core/database/tracking_database.dart';
+import '../../../core/services/landmark_recognition_service.dart';
 import '../../../core/services/media_encryption_provider.dart';
 import '../../../core/services/media_encryption_service.dart';
+import '../../../core/services/neighbourhood.dart';
+import '../../../core/services/trip_transport.dart';
 import '../../../core/services/weather_location_service.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/utils/file_helpers.dart';
@@ -27,6 +31,7 @@ final todayViewModelProvider =
 class TimelineItem {
   const TimelineItem({
     required this.id,
+    required this.dateKey,
     required this.occurredAt,
     required this.text,
     required this.mood,
@@ -35,9 +40,14 @@ class TimelineItem {
     required this.source,
     required this.locationLabel,
     required this.weatherLabel,
+    this.transport,
+    this.neighbourhood,
+    this.isNearby = false,
+    this.canLoadPlacePhoto = false,
   });
 
   final int id;
+  final String dateKey;
   final DateTime occurredAt;
   final String text;
   final String mood;
@@ -46,6 +56,10 @@ class TimelineItem {
   final String source;
   final String locationLabel;
   final String weatherLabel;
+  final TripTransport? transport;
+  final Neighbourhood? neighbourhood;
+  final bool isNearby;
+  final bool canLoadPlacePhoto;
 }
 
 /// Everything the Today page needs to draw itself.
@@ -133,7 +147,6 @@ class TodayState {
 
 /// Handles actions from the Today page and keeps TodayState up to date.
 class TodayViewModel extends AsyncNotifier<TodayState> {
-  static const _diaryModeSetting = 'diary_mode';
   static const _mediaEncryptionMigrationSetting =
       'media_encryption_migrated_v1';
 
@@ -160,7 +173,9 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     await _recoverLostImages(dateKey);
     await _encryptLegacyMedia(settingsDatabase);
     final todayState = await _loadToday(dateKey, today);
-    final storedMode = await settingsDatabase.getSetting(_diaryModeSetting);
+    final storedMode = await settingsDatabase.getSetting(
+      DiarySettingsKeys.mode,
+    );
     unawaited(_loadWeatherAfterBuild(dateKey, temperatureUnit));
     return todayState.copyWith(isAutomaticMode: storedMode != 'manual');
   }
@@ -255,6 +270,13 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     }
   }
 
+  // Looks up the original snippet even when its date is no longer Today.
+  Future<TimelineItem?> findSnippet(String dateKey, int itemId) async {
+    final rows = await _database.getTimelineItems(dateKey, itemId: itemId);
+    if (rows.isEmpty) return null;
+    return _timelineItemFromRow(rows.single, dateKey);
+  }
+
   Future<void> updateSnippet({
     required TimelineItem original,
     required String text,
@@ -264,14 +286,20 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     required List<String> retainedVoiceMemoLocations,
     required List<String> newVoiceMemoLocations,
   }) async {
+    await future;
     final current = state.requireValue;
-    if (current.isAddingSnippet) return;
+    if (current.isAddingSnippet) {
+      await deleteFilesIfPresent(newVoiceMemoLocations);
+      throw StateError('Another snippet is being saved.');
+    }
 
     state = AsyncData(current.copyWith(isAddingSnippet: true));
     final copiedImages = <String>[];
     var savedToDatabase = false;
     try {
-      copiedImages.addAll(await _copySnippetImages(current.dateKey, newImages));
+      copiedImages.addAll(
+        await _copySnippetImages(original.dateKey, newImages),
+      );
       await _mediaEncryption.encryptFiles(newVoiceMemoLocations);
       final finalImages = [...retainedImageLocations, ...copiedImages];
       final finalVoiceMemos = [
@@ -280,7 +308,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       ];
       await _database.updateTimelineItem(
         original.id,
-        date: current.dateKey,
+        date: original.dateKey,
         textData: text.trim(),
         mood: mood,
         media: _mediaInputs(finalImages, finalVoiceMemos),
@@ -298,18 +326,21 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       for (final location in removedLocations) {
         await deleteFileIfPresent(location);
       }
-      await _reloadEntry(current.dateKey);
+      if (state.value?.dateKey == original.dateKey) {
+        await _reloadEntry(original.dateKey);
+      }
     } catch (_) {
       if (!savedToDatabase) {
         for (final location in [...copiedImages, ...newVoiceMemoLocations]) {
           await deleteFileIfPresent(location);
         }
       }
+      rethrow;
+    } finally {
       final latest = state.value;
-      if (latest != null) {
+      if (latest != null && latest.isAddingSnippet) {
         state = AsyncData(latest.copyWith(isAddingSnippet: false));
       }
-      rethrow;
     }
   }
 
@@ -334,7 +365,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
   Future<void> setAutomaticMode(bool isAutomatic) async {
     final settings = ref.read(settingsDatabaseProvider);
     final value = isAutomatic ? 'auto' : 'manual';
-    await settings.setSetting(_diaryModeSetting, value);
+    await settings.setSetting(DiarySettingsKeys.mode, value);
     state = AsyncData(
       state.requireValue.copyWith(isAutomaticMode: isAutomatic),
     );
@@ -389,6 +420,14 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
 
   void refresh() => ref.invalidateSelf();
 
+  Future<void> refreshNeighbourhoods() async {
+    final date = state.requireValue.dateKey;
+    await ref
+        .read(landmarkRecognitionServiceProvider)
+        .enrichLocationsForDay(date);
+    if (ref.mounted && state.value?.dateKey == date) await _reloadEntry(date);
+  }
+
   Future<void> _encryptLegacyMedia(SettingsDatabase settingsDatabase) async {
     if (await settingsDatabase.getSetting(_mediaEncryptionMigrationSetting) ==
         'true') {
@@ -421,12 +460,28 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     final activeTrip = activeVisit == null
         ? await _trackingDatabase.getActiveTrip()
         : null;
+    final activeArrival = DateTime.tryParse(
+      activeVisit?[VisitsTable.arrivedAt] as String? ?? '',
+    );
+    final movedSinceArrival =
+        activeArrival != null &&
+        timelineRows.any((row) {
+          if (row['event_type'] !=
+              DiaryTimelineItemsTable.locationChangeEvent) {
+            return false;
+          }
+          final movedAt = DateTime.tryParse(
+            row['occurred_at'] as String? ?? '',
+          );
+          return movedAt?.isAfter(activeArrival) ?? false;
+        });
     final currentStaySince = activeVisit == null
         ? activeTrip == null
               ? _stayStartFromTimeline(timelineRows)
               : null
-        : DateTime.tryParse(activeVisit[VisitsTable.arrivedAt] as String? ?? '')
-              ?.toLocal();
+        : movedSinceArrival
+        ? null
+        : activeArrival?.toLocal();
     final images = (entry?['images_loc'] as List<Object?>? ?? const [])
         .whereType<String>()
         .toList(growable: false);
@@ -455,28 +510,33 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       voiceMemoLocations: voiceMemos,
       currentStaySince: currentStaySince,
       timelineItems: timelineRows
-          .map(
-            (row) => TimelineItem(
-              id: row['id']! as int,
-              occurredAt:
-                  DateTime.tryParse(row['occurred_at']! as String)?.toLocal() ??
-                  date,
-              text: _displayTimelineText(row['text_data'] as String? ?? ''),
-              mood: row['mood'] as String? ?? '',
-              imageLocations: _timelineMediaLocations(
-                row,
-                DiaryMediaTable.imageType,
-              ),
-              voiceMemoLocations: _timelineMediaLocations(
-                row,
-                DiaryMediaTable.voiceMemoType,
-              ),
-              source: row['source'] as String? ?? 'snippet',
-              locationLabel: row['location_label'] as String? ?? '',
-              weatherLabel: row['weather_label'] as String? ?? '',
-            ),
-          )
+          .map((row) => _timelineItemFromRow(row, dateKey))
           .toList(growable: false),
+    );
+  }
+
+  TimelineItem _timelineItemFromRow(DiaryEntryMap row, String dateKey) {
+    return TimelineItem(
+      id: row['id']! as int,
+      dateKey: dateKey,
+      occurredAt:
+          DateTime.tryParse(row['occurred_at']! as String)?.toLocal() ??
+          DateTime.parse(dateKey),
+      text: _displayTimelineText(row['text_data'] as String? ?? ''),
+      mood: row['mood'] as String? ?? '',
+      imageLocations: _timelineMediaLocations(row, DiaryMediaTable.imageType),
+      voiceMemoLocations: _timelineMediaLocations(
+        row,
+        DiaryMediaTable.voiceMemoType,
+      ),
+      source: row['source'] as String? ?? 'snippet',
+      locationLabel: row['location_label'] as String? ?? '',
+      weatherLabel: row['weather_label'] as String? ?? '',
+      transport: TripTransport.fromStorage(row['transport_mode'] as String?),
+      neighbourhood: row['neighbourhood'] as Neighbourhood?,
+      canLoadPlacePhoto: row['can_load_place_photo'] == true,
+      isNearby:
+          row['event_type'] == DiaryTimelineItemsTable.locationChangeEvent,
     );
   }
 
@@ -484,7 +544,10 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
   DateTime? _stayStartFromTimeline(List<DiaryEntryMap> rows) {
     for (final row in rows.reversed) {
       final eventType = row['event_type'] as String? ?? '';
-      if (eventType == 'departure') return null;
+      if (eventType == 'departure' ||
+          eventType == DiaryTimelineItemsTable.locationChangeEvent) {
+        return null;
+      }
       if (eventType == 'arrival' ||
           eventType == 'new_place' ||
           eventType == 'day_baseline') {
@@ -510,11 +573,27 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     final weatherLocation = await _weatherLocationService.loadCurrent(
       useFahrenheit: temperatureUnit == TemperatureUnit.fahrenheit,
     );
+    var label = namedLocationLabel(weatherLocation.location);
+    final latitude = weatherLocation.latitude;
+    final longitude = weatherLocation.longitude;
+    if (label.isEmpty && latitude != null && longitude != null) {
+      final recorded = await _database.getLatestTimelineLocation(dateKey);
+      if (recorded != null &&
+          Geolocator.distanceBetween(
+                latitude,
+                longitude,
+                recorded.latitude,
+                recorded.longitude,
+              ) <=
+              80) {
+        label = namedLocationLabel(recorded.label);
+      }
+    }
     final current = state.value;
     if (current == null || current.dateKey != dateKey) return;
     state = AsyncData(
       current.copyWith(
-        locationLabel: weatherLocation.location,
+        locationLabel: label.isEmpty ? 'Location not named yet' : label,
         weatherLabel: weatherLocation.weather,
         latitude: weatherLocation.latitude,
         longitude: weatherLocation.longitude,
@@ -585,7 +664,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
         await _mediaEncryption.encryptFile(destination);
         storedLocations.add(destination);
       } catch (_) {
-        await deleteFileIfPresent(destination);
+        await deleteFilesIfPresent([destination, ...storedLocations]);
         rethrow;
       }
     }
@@ -660,11 +739,12 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       'Finding your location...',
       'Loading weather...',
       'Location unavailable',
+      'Location not named yet',
       'Weather unavailable',
       'Location permission needed',
       'Location is turned off',
     };
-    return unavailable.contains(label) ? '' : label;
+    return unavailable.contains(label) ? '' : namedLocationLabel(label);
   }
 
   Iterable<Map<String, Object?>> _timelineMedia(DiaryEntryMap row) {

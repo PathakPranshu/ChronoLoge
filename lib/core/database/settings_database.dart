@@ -57,6 +57,41 @@ class SettingsDatabase {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  // Commits settings that belong to the same user choice together.
+  Future<void> setSettings(Map<String, String> values) async {
+    final database = await _appDatabase.database;
+    final batch = database.batch();
+    for (final entry in values.entries) {
+      _validateSettingName(entry.key);
+      batch.insert(SettingsTable.name, {
+        SettingsTable.setting: entry.key,
+        SettingsTable.value: entry.value,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  // Returns true only for the caller that creates the missing setting.
+  Future<bool> addSettingIfAbsent(String settingName, String value) async {
+    _validateSettingName(settingName);
+    final database = await _appDatabase.database;
+    return database.transaction((transaction) async {
+      final existing = await transaction.query(
+        SettingsTable.name,
+        columns: [SettingsTable.setting],
+        where: '${SettingsTable.setting} = ?',
+        whereArgs: [settingName],
+        limit: 1,
+      );
+      if (existing.isNotEmpty) return false;
+      await transaction.insert(SettingsTable.name, {
+        SettingsTable.setting: settingName,
+        SettingsTable.value: value,
+      });
+      return true;
+    });
+  }
+
   // Deletes a setting when it exists.
   Future<void> deleteSetting(String settingName) async {
     _validateSettingName(settingName);

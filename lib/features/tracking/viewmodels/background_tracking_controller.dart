@@ -48,40 +48,68 @@ class BackgroundTrackingController
       unawaited(cancelHourlyBackgroundWorker());
     });
 
-    var controllerIsReady = false;
-    ref.listen<bool?>(
+    ref.listen(
       settingsViewModelProvider.select(
-        (settings) => settings.value?.automaticTrackingEnabled,
+        (settings) => settings.value?.tripMotionEnabled,
       ),
+      (previous, enabled) {
+        if (enabled != null && previous != enabled) {
+          unawaited(service.syncTripMotion());
+        }
+      },
+    );
+
+    var controllerIsReady = false;
+    ref.listen<({bool tracking, bool summaries})?>(
+      settingsViewModelProvider.select((settings) {
+        final value = settings.value;
+        return value == null
+            ? null
+            : (
+                tracking: value.automaticTrackingEnabled,
+                summaries: value.automaticSummariesEnabled,
+              );
+      }),
       (previous, enabled) {
         if (!controllerIsReady || enabled == null || enabled == previous) {
           return;
         }
-        unawaited(_applyTrackingSetting(enabled));
+        unawaited(
+          _applyTrackingSetting(enabled.tracking, summaries: enabled.summaries),
+        );
       },
     );
 
     final loadedSettings = await ref.read(settingsViewModelProvider.future);
     controllerIsReady = true;
-    return _setServiceEnabled(loadedSettings.automaticTrackingEnabled);
+    return _setServiceEnabled(
+      loadedSettings.automaticTrackingEnabled,
+      summaries: loadedSettings.automaticSummariesEnabled,
+    );
   }
 
   // Applies only the location toggle without reacting to unrelated settings.
-  Future<void> _applyTrackingSetting(bool enabled) async {
+  Future<void> _applyTrackingSetting(
+    bool enabled, {
+    required bool summaries,
+  }) async {
     if (enabled) {
       state = const AsyncData(BackgroundTrackingStatus.starting);
     }
-    state = AsyncData(await _setServiceEnabled(enabled));
+    state = AsyncData(await _setServiceEnabled(enabled, summaries: summaries));
   }
 
   // Starts or stops the shared location service.
-  Future<BackgroundTrackingStatus> _setServiceEnabled(bool enabled) async {
+  Future<BackgroundTrackingStatus> _setServiceEnabled(
+    bool enabled, {
+    required bool summaries,
+  }) async {
     await DiagnosticLogService.record(
       'controller',
       'Applying automatic tracking setting; enabled=$enabled',
     );
     final service = ref.read(backgroundLocationServiceProvider);
-    if (enabled) {
+    if (enabled || summaries) {
       try {
         await scheduleHourlyBackgroundWorker();
       } catch (error) {
@@ -92,10 +120,11 @@ class BackgroundTrackingController
         );
         // The live foreground tracker can still run if OS scheduling fails.
       }
-      return service.start();
+    } else {
+      await cancelHourlyBackgroundWorker();
     }
+    if (enabled) return service.start();
     await service.stop();
-    await cancelHourlyBackgroundWorker();
     return BackgroundTrackingStatus.disabled;
   }
 
@@ -111,7 +140,10 @@ class BackgroundTrackingController
   Future<void> checkWeatherNow() async {
     final settings = await ref.read(settingsViewModelProvider.future);
     if (!settings.automaticTrackingEnabled) return;
-    final status = await _setServiceEnabled(true);
+    final status = await _setServiceEnabled(
+      true,
+      summaries: settings.automaticSummariesEnabled,
+    );
     state = AsyncData(status);
     if (status == BackgroundTrackingStatus.active) {
       await ref.read(backgroundLocationServiceProvider).checkWeatherNow();

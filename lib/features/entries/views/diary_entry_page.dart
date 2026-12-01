@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/services/automatic_diary_summary_service.dart';
 import '../../../core/utils/display_helpers.dart';
+import '../../../core/widgets/confirmation_dialog.dart';
 import '../../../core/widgets/encrypted_media_image.dart';
 import '../../../core/widgets/mood_picker.dart';
 import '../../../core/widgets/voice_memo_player.dart';
@@ -21,14 +23,19 @@ class DiaryEntryPage extends ConsumerStatefulWidget {
   ConsumerState<DiaryEntryPage> createState() => _DiaryEntryPageState();
 }
 
-class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage> {
+class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
+    with AutomaticKeepAliveClientMixin<DiaryEntryPage> {
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _textController = TextEditingController();
   bool _initializedControllers = false;
+  bool _isGeneratingSummary = false;
 
   String get _dateKey => formatDateKey(widget.date);
 
   String get _dateLabel => formatFriendlyDate(widget.date);
+
+  @override
+  bool get wantKeepAlive => widget.embedded;
 
   @override
   void dispose() {
@@ -39,6 +46,7 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final entry = ref.watch(diaryEntryViewModelProvider(_dateKey));
     final entryValue = entry.value;
 
@@ -70,6 +78,8 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage> {
               entry: entry,
               titleController: _titleController,
               textController: _textController,
+              onGenerateSummary: widget.embedded ? _generateSummary : null,
+              isGeneratingSummary: _isGeneratingSummary,
               onMoodSelected: (mood) => ref
                   .read(diaryEntryViewModelProvider(_dateKey).notifier)
                   .setMood(mood),
@@ -89,7 +99,9 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage> {
                   child: Center(
                     child: IconButton.filled(
                       tooltip: 'Save entry',
-                      onPressed: entryValue.isSaving ? null : _save,
+                      onPressed: entryValue.isSaving || _isGeneratingSummary
+                          ? null
+                          : _save,
                       iconSize: 32,
                       padding: const EdgeInsets.all(18),
                       icon: entryValue.isSaving
@@ -104,6 +116,51 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage> {
               ),
             ),
     );
+  }
+
+  Future<void> _generateSummary() async {
+    if (_isGeneratingSummary) return;
+    final hasText =
+        _titleController.text.trim().isNotEmpty ||
+        _textController.text.trim().isNotEmpty;
+    final confirmed = await showConfirmationDialog(
+      context,
+      title: 'Generate an AI summary?',
+      message: hasText
+          ? 'Send this day’s timeline to Gemini. The generated draft will replace the title and text in the editor. Your saved entry will update when you save.'
+          : 'Send this day’s timeline to Gemini for an editable title and summary.',
+      confirmLabel: 'Generate draft',
+      icon: Icons.auto_awesome_outlined,
+    );
+    if (!mounted || !confirmed || _isGeneratingSummary) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _isGeneratingSummary = true);
+
+    try {
+      final draft = await ref
+          .read(diaryEntryViewModelProvider(_dateKey).notifier)
+          .generateSummary();
+      if (!mounted) return;
+      if (draft == null) {
+        _showMessage('Add a timeline event before generating a summary.');
+        return;
+      }
+      _titleController.text = draft.title;
+      _textController.text = draft.summary;
+    } on DiarySummaryRequestException catch (error) {
+      if (mounted) _showMessage(error.message);
+    } catch (_) {
+      if (mounted) {
+        _showMessage('Could not generate a summary. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _isGeneratingSummary = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _pickImages() async {
@@ -159,6 +216,8 @@ class _EntryEditor extends StatelessWidget {
     required this.entry,
     required this.titleController,
     required this.textController,
+    required this.onGenerateSummary,
+    required this.isGeneratingSummary,
     required this.onMoodSelected,
     required this.onPickImages,
     required this.onRecordVoiceMemo,
@@ -167,6 +226,8 @@ class _EntryEditor extends StatelessWidget {
   final DiaryEntryState entry;
   final TextEditingController titleController;
   final TextEditingController textController;
+  final VoidCallback? onGenerateSummary;
+  final bool isGeneratingSummary;
   final ValueChanged<String> onMoodSelected;
   final VoidCallback onPickImages;
   final VoidCallback onRecordVoiceMemo;
@@ -179,14 +240,36 @@ class _EntryEditor extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
       children: [
+        if (onGenerateSummary != null) ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: entry.isSaving || isGeneratingSummary
+                  ? null
+                  : onGenerateSummary,
+              icon: isGeneratingSummary
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.auto_awesome_outlined),
+              label: Text(
+                isGeneratingSummary ? 'Generating…' : 'Generate AI summary',
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         TextField(
           controller: titleController,
+          readOnly: isGeneratingSummary,
           textCapitalization: TextCapitalization.sentences,
           decoration: const InputDecoration(hintText: 'Title'),
         ),
         const SizedBox(height: 18),
         TextField(
           controller: textController,
+          readOnly: isGeneratingSummary,
           minLines: 9,
           maxLines: null,
           keyboardType: TextInputType.multiline,

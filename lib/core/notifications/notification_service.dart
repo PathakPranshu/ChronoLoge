@@ -95,7 +95,7 @@ class NotificationService {
 
     await _plugin.zonedSchedule(
       _dailyReminderId,
-      'Your diary is ready',
+      'Review your diary',
       'Want to add the finishing touches to today\'s entry?',
       firstReminder,
       const NotificationDetails(
@@ -112,6 +112,33 @@ class NotificationService {
     );
   }
 
+  // Tells the user when the completed day's draft has been saved.
+  Future<void> showDiarySummaryReady(String userId, String dateKey) async {
+    if (!_isSupported) return;
+    await initialize();
+    await _plugin.show(
+      int.parse(dateKey.replaceAll('-', '')),
+      'Your diary is ready',
+      'Open your draft for $dateKey.',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          'chronologe_reminders',
+          'Diary reminders',
+          channelDescription: 'Reminders to review and finish diary entries.',
+        ),
+        iOS: DarwinNotificationDetails(),
+      ),
+      payload: 'summary/${Uri.encodeComponent(userId)}/$dateKey',
+    );
+  }
+
+  static String? summaryDate(String payload, String userId) {
+    final prefix = 'summary/${Uri.encodeComponent(userId)}/';
+    if (!payload.startsWith(prefix)) return null;
+    final date = payload.substring(prefix.length);
+    return RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date) ? date : null;
+  }
+
   // Cancels the repeating diary reminder without touching other prompts.
   Future<void> cancelDailyReminder() async {
     if (!_isSupported) return;
@@ -122,15 +149,17 @@ class NotificationService {
   // Shows one deduplicated prompt for a newly recognized visit.
   Future<void> showNewPlacePrompt({
     required int visitId,
-    required String placeLabel,
+    required String userId,
+    required String dateKey,
+    required int timelineItemId,
   }) async {
     if (!_isSupported) return;
     await initialize();
     final notificationId = _newPlaceIdStart + (visitId % 1000000);
     await _plugin.show(
       notificationId,
-      'New place visited',
-      'Add a photo from $placeLabel?',
+      'Capture this moment',
+      'Add a photo from your visit?',
       const NotificationDetails(
         android: AndroidNotificationDetails(
           'chronologe_memories',
@@ -140,8 +169,27 @@ class NotificationService {
         ),
         iOS: DarwinNotificationDetails(),
       ),
-      payload: 'today',
+      payload: timelinePayload(userId, dateKey, timelineItemId),
     );
+  }
+
+  static String timelinePayload(String userId, String dateKey, int itemId) =>
+      'timeline/${Uri.encodeComponent(userId)}/$dateKey/$itemId';
+
+  // Only the signed-in account that received the prompt can open its entry.
+  static ({String dateKey, int itemId})? timelineTarget(
+    String payload,
+    String userId,
+  ) {
+    final parts = payload.split('/');
+    if (parts.length != 4 ||
+        parts[0] != 'timeline' ||
+        parts[1] != Uri.encodeComponent(userId)) {
+      return null;
+    }
+    final itemId = int.tryParse(parts[3]);
+    if (itemId == null || itemId <= 0) return null;
+    return (dateKey: parts[2], itemId: itemId);
   }
 
   // Returns a tap payload that arrived before the signed-in app was ready.

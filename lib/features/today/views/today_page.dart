@@ -7,11 +7,15 @@ import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../../core/constants/media_constants.dart';
+import '../../../core/services/neighbourhood.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/utils/file_helpers.dart';
 import '../../../core/widgets/encrypted_media_image.dart';
 import '../../../core/widgets/mood_picker.dart';
+import '../../../core/widgets/neighbourhood_header.dart';
+import '../../../core/widgets/place_photo_button.dart';
 import '../../../core/widgets/voice_memo_player.dart';
+import '../../entries/viewmodels/diary_view_model.dart';
 import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
 import '../viewmodels/today_view_model.dart';
@@ -81,7 +85,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
               _titleController.text = today.title;
               _textController.text = today.text;
             }
-            return _TodayContent(
+            final content = _TodayContent(
               today: today,
               titleController: _titleController,
               textController: _textController,
@@ -92,13 +96,21 @@ class _TodayPageState extends ConsumerState<TodayPage> {
                   ref.read(todayViewModelProvider.notifier).setMood(mood),
               onAutomaticModeChanged: _changeMode,
               onEditSnippet: (item) =>
-                  _showSnippetEditor(today, timeFormat, item: item),
+                  showTimelineItemEditor(context, ref, item),
               onDeleteSnippet: _deleteSnippet,
               onDeleteImage: _deleteImage,
               onDeleteVoiceMemo: _deleteVoiceMemo,
               onPickImages: _pickImages,
               onRecordVoiceMemo: () => _recordVoiceMemo(today.dateKey),
             );
+            return today.isAutomaticMode
+                ? RefreshIndicator(
+                    onRefresh: () => ref
+                        .read(todayViewModelProvider.notifier)
+                        .refreshNeighbourhoods(),
+                    child: content,
+                  )
+                : content;
           },
         ),
       ),
@@ -108,7 +120,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
               tooltip: 'Add snippet',
               onPressed: todayValue.isAddingSnippet
                   ? null
-                  : () => _showSnippetEditor(todayValue, timeFormat),
+                  : () => _addSnippet(todayValue, timeFormat),
               child: todayValue.isAddingSnippet
                   ? const SizedBox.square(
                       dimension: 22,
@@ -165,47 +177,31 @@ class _TodayPageState extends ConsumerState<TodayPage> {
         .setAutomaticMode(isAutomatic);
   }
 
-  Future<void> _showSnippetEditor(
-    TodayState today,
-    TimeFormat timeFormat, {
-    TimelineItem? item,
-  }) async {
+  Future<void> _addSnippet(TodayState today, TimeFormat timeFormat) async {
     final draft = await showDialog<_SnippetDraft>(
       context: context,
       barrierDismissible: false,
       builder: (context) => _SnippetDialog(
         dateKey: today.dateKey,
         timeFormat: timeFormat,
-        locationLabel: item?.locationLabel ?? today.locationLabel,
-        weatherLabel: item?.weatherLabel ?? today.weatherLabel,
-        item: item,
+        locationLabel: today.locationLabel,
+        weatherLabel: today.weatherLabel,
       ),
     );
     if (draft == null || !mounted) return;
 
     try {
-      final viewModel = ref.read(todayViewModelProvider.notifier);
-      if (item == null) {
-        await viewModel.addSnippet(
-          occurredAt: draft.occurredAt,
-          text: draft.text,
-          mood: draft.mood,
-          images: draft.newImages,
-          voiceMemoLocations: draft.newVoiceMemoLocations,
-          locationLabel: today.locationLabel,
-          weatherLabel: today.weatherLabel,
-        );
-      } else {
-        await viewModel.updateSnippet(
-          original: item,
-          text: draft.text,
-          mood: draft.mood,
-          retainedImageLocations: draft.retainedImageLocations,
-          newImages: draft.newImages,
-          retainedVoiceMemoLocations: draft.retainedVoiceMemoLocations,
-          newVoiceMemoLocations: draft.newVoiceMemoLocations,
-        );
-      }
+      await ref
+          .read(todayViewModelProvider.notifier)
+          .addSnippet(
+            occurredAt: draft.occurredAt,
+            text: draft.text,
+            mood: draft.mood,
+            images: draft.newImages,
+            voiceMemoLocations: draft.newVoiceMemoLocations,
+            locationLabel: today.locationLabel,
+            weatherLabel: today.weatherLabel,
+          );
     } catch (_) {
       if (mounted) _showError('Could not save that snippet.');
     }
@@ -333,6 +329,9 @@ class _TodayContent extends StatelessWidget {
     final colors = theme.colorScheme;
 
     return ListView(
+      physics: today.isAutomaticMode
+          ? const AlwaysScrollableScrollPhysics()
+          : null,
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 116),
       children: [
         Row(
@@ -808,6 +807,11 @@ class _TimelineSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasStayStatus = currentStaySince != null;
+    final photoIndexes = Neighbourhood.photoIndexes(
+      items.map(
+        (item) => item.imageLocations.isEmpty ? item.neighbourhood : null,
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -823,6 +827,7 @@ class _TimelineSection extends StatelessWidget {
             _TimelineItemCard(
               item: items[index],
               timeFormat: timeFormat,
+              showPhoto: photoIndexes.contains(index),
               isLast: index == items.length - 1 && !hasStayStatus,
               onTap: () => onItemTap(items[index]),
               onDelete: () => onItemDelete(items[index]),
@@ -937,6 +942,7 @@ class _TimelineItemCard extends StatelessWidget {
     required this.item,
     required this.timeFormat,
     required this.isLast,
+    required this.showPhoto,
     required this.onTap,
     required this.onDelete,
   });
@@ -944,6 +950,7 @@ class _TimelineItemCard extends StatelessWidget {
   final TimelineItem item;
   final TimeFormat timeFormat;
   final bool isLast;
+  final bool showPhoto;
   final VoidCallback onTap;
   final VoidCallback onDelete;
 
@@ -952,6 +959,8 @@ class _TimelineItemCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final emoji = moodEmoji(item.mood);
     final isHealthItem = item.source.startsWith('health:');
+    final neighbourhood = item.neighbourhood;
+    final locationLabel = neighbourhood == null ? item.locationLabel : '';
     return IntrinsicHeight(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -995,18 +1004,30 @@ class _TimelineItemCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (item.locationLabel.isNotEmpty ||
+                        if (neighbourhood != null)
+                          NeighbourhoodHeader(
+                            place: neighbourhood,
+                            showPhoto: showPhoto,
+                            isNearby: item.isNearby,
+                          ),
+                        if (item.canLoadPlacePhoto &&
+                            (neighbourhood?.photo == null ||
+                                neighbourhood?.level !=
+                                    NeighbourhoodLevel.landmark) &&
+                            item.imageLocations.isEmpty)
+                          PlacePhotoButton(timelineItemId: item.id),
+                        if (locationLabel.isNotEmpty ||
                             item.weatherLabel.isNotEmpty ||
                             !isHealthItem) ...[
                           Row(
                             children: [
                               Expanded(
                                 child:
-                                    item.locationLabel.isEmpty &&
+                                    locationLabel.isEmpty &&
                                         item.weatherLabel.isEmpty
                                     ? const SizedBox.shrink()
                                     : _TimelineContext(
-                                        locationLabel: item.locationLabel,
+                                        locationLabel: locationLabel,
                                         weatherLabel: item.weatherLabel,
                                       ),
                               ),
@@ -1037,6 +1058,13 @@ class _TimelineItemCard extends StatelessWidget {
                             item.text,
                             style: Theme.of(context).textTheme.bodyLarge,
                           ),
+                        if (item.transport case final transport?) ...[
+                          const SizedBox(height: 8),
+                          _ContextPill(
+                            icon: Icons.directions_outlined,
+                            label: transport.label,
+                          ),
+                        ],
                         if (emoji != null) ...[
                           const SizedBox(height: 6),
                           Text(emoji, style: const TextStyle(fontSize: 24)),
@@ -1149,6 +1177,54 @@ class _TimelineContextRow extends StatelessWidget {
         Text(label, maxLines: 1, style: textStyle),
       ],
     );
+  }
+}
+
+// Opens the same editor from a timeline card or a photo notification.
+Future<void> showTimelineItemEditor(
+  BuildContext context,
+  WidgetRef ref,
+  TimelineItem item,
+) async {
+  final timeFormat =
+      ref.read(settingsViewModelProvider).value?.timeFormat ??
+      TimeFormat.hour24;
+  final draft = await showDialog<_SnippetDraft>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => _SnippetDialog(
+      dateKey: item.dateKey,
+      timeFormat: timeFormat,
+      locationLabel: item.locationLabel,
+      weatherLabel: item.weatherLabel,
+      item: item,
+    ),
+  );
+  if (draft == null) return;
+  if (!context.mounted) {
+    await deleteFilesIfPresent(draft.newVoiceMemoLocations);
+    return;
+  }
+
+  try {
+    await ref
+        .read(todayViewModelProvider.notifier)
+        .updateSnippet(
+          original: item,
+          text: draft.text,
+          mood: draft.mood,
+          retainedImageLocations: draft.retainedImageLocations,
+          newImages: draft.newImages,
+          retainedVoiceMemoLocations: draft.retainedVoiceMemoLocations,
+          newVoiceMemoLocations: draft.newVoiceMemoLocations,
+        );
+    if (context.mounted) ref.invalidate(diaryViewModelProvider(item.dateKey));
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save that snippet.')),
+      );
+    }
   }
 }
 
@@ -1276,6 +1352,11 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                     ),
                   ],
                 ),
+                if (widget.dateKey != formatDateKey(DateTime.now()))
+                  Text(
+                    formatFriendlyDate(DateTime.parse(widget.dateKey)),
+                    style: theme.textTheme.bodyMedium,
+                  ),
                 const SizedBox(height: 12),
                 if (widget.locationLabel.isNotEmpty ||
                     widget.weatherLabel.isNotEmpty)
