@@ -5,8 +5,9 @@ import UserNotifications
 import workmanager_apple
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIFontPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
   private let tripMotion = CMMotionActivityManager()
+  private var pendingFontChoice: FlutterResult?
 
   override func application(
     _ application: UIApplication,
@@ -22,6 +23,30 @@ import workmanager_apple
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ChronoLogeFonts") {
+      let channel = FlutterMethodChannel(name: "chronologe/fonts", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { [weak self] call, result in
+        switch call.method {
+        case "hasFamily":
+          let name = call.arguments as? String ?? ""
+          result(!UIFont.fontNames(forFamilyName: name).isEmpty)
+        case "pickFamily":
+          guard let self = self, self.pendingFontChoice == nil,
+                let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+                var presenter = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else {
+            result(FlutterError(code: "unavailable", message: "Font picker unavailable", details: nil))
+            return
+          }
+          while let top = presenter.presentedViewController { presenter = top }
+          let picker = UIFontPickerViewController(configuration: UIFontPickerViewController.Configuration())
+          self.pendingFontChoice = result
+          picker.delegate = self
+          presenter.present(picker, animated: true)
+          picker.presentationController?.delegate = self
+        default: result(FlutterMethodNotImplemented)
+        }
+      }
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ChronoLogeTripMotion") {
       let channel = FlutterMethodChannel(name: "chronologe/trip_motion", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { [weak self] call, result in
@@ -36,6 +61,27 @@ import workmanager_apple
         }
       }
     }
+  }
+
+  func fontPickerViewControllerDidPickFont(_ viewController: UIFontPickerViewController) {
+    let family = viewController.selectedFontDescriptor.map { UIFont(descriptor: $0, size: 17).familyName }
+    viewController.dismiss(animated: true)
+    finishFontChoice(family)
+  }
+
+  func fontPickerViewControllerDidCancel(_ viewController: UIFontPickerViewController) {
+    viewController.dismiss(animated: true)
+    finishFontChoice(nil)
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    if presentationController.presentedViewController is UIFontPickerViewController { finishFontChoice(nil) }
+  }
+
+  private func finishFontChoice(_ family: String?) {
+    let callback = pendingFontChoice
+    pendingFontChoice = nil
+    callback?(family)
   }
 
   // A history query prompts for Motion & Fitness access on first use.

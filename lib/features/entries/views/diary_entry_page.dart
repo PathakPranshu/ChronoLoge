@@ -5,9 +5,11 @@ import '../../../core/services/automatic_diary_summary_service.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
 import '../../../core/widgets/encrypted_media_image.dart';
+import '../../../core/widgets/journal_editor.dart';
 import '../../../core/widgets/mood_picker.dart';
 import '../../../core/widgets/voice_memo_player.dart';
 import '../../today/views/voice_memo_dialog.dart';
+import '../../today/viewmodels/today_view_model.dart';
 import '../viewmodels/diary_entry_view_model.dart';
 
 /// Edits the manual summary for one date.
@@ -26,7 +28,7 @@ class DiaryEntryPage extends ConsumerStatefulWidget {
 class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
     with AutomaticKeepAliveClientMixin<DiaryEntryPage> {
   final TextEditingController _titleController = TextEditingController();
-  final TextEditingController _textController = TextEditingController();
+  final _textController = JournalController();
   bool _initializedControllers = false;
   bool _isGeneratingSummary = false;
 
@@ -71,7 +73,7 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
           data: (entry) {
             if (!_initializedControllers) {
               _titleController.text = entry.title;
-              _textController.text = entry.text;
+              _textController.load(entry.text, entry.richText);
               _initializedControllers = true;
             }
             return _EntryEditor(
@@ -99,7 +101,10 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
                   child: Center(
                     child: IconButton.filled(
                       tooltip: 'Save entry',
-                      onPressed: entryValue.isSaving || _isGeneratingSummary
+                      onPressed:
+                          entryValue.isSaving ||
+                              entryValue.isAddingMedia ||
+                              _isGeneratingSummary
                           ? null
                           : _save,
                       iconSize: 32,
@@ -146,7 +151,7 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
         return;
       }
       _titleController.text = draft.title;
-      _textController.text = draft.summary;
+      _textController.load(draft.summary, null);
     } on DiarySummaryRequestException catch (error) {
       if (mounted) _showMessage(error.message);
     } catch (_) {
@@ -165,9 +170,10 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
 
   Future<void> _pickImages() async {
     try {
-      await ref
+      final paths = await ref
           .read(diaryEntryViewModelProvider(_dateKey).notifier)
           .pickImages();
+      if (mounted) _textController.insertPhotos(paths);
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -199,8 +205,15 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
     try {
       await ref
           .read(diaryEntryViewModelProvider(_dateKey).notifier)
-          .save(title: _titleController.text, text: _textController.text);
+          .save(
+            title: _titleController.text,
+            text: _textController.text,
+            richText: _textController.json,
+          );
       if (!mounted) return;
+      if (_dateKey == formatDateKey(DateTime.now())) {
+        ref.invalidate(todayViewModelProvider);
+      }
       Navigator.pop(context, true);
     } catch (_) {
       if (!mounted) return;
@@ -225,7 +238,7 @@ class _EntryEditor extends StatelessWidget {
 
   final DiaryEntryState entry;
   final TextEditingController titleController;
-  final TextEditingController textController;
+  final JournalController textController;
   final VoidCallback? onGenerateSummary;
   final bool isGeneratingSummary;
   final ValueChanged<String> onMoodSelected;
@@ -262,32 +275,16 @@ class _EntryEditor extends StatelessWidget {
         ],
         TextField(
           controller: titleController,
+          style: theme.textTheme.headlineSmall,
           readOnly: isGeneratingSummary,
           textCapitalization: TextCapitalization.sentences,
           decoration: const InputDecoration(hintText: 'Title'),
         ),
         const SizedBox(height: 18),
-        TextField(
+        JournalEditor(
           controller: textController,
+          images: entry.imageLocations,
           readOnly: isGeneratingSummary,
-          minLines: 9,
-          maxLines: null,
-          keyboardType: TextInputType.multiline,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: InputDecoration(
-            hintText: 'Write about this day...',
-            filled: true,
-            fillColor: colors.surfaceContainerLow,
-            contentPadding: const EdgeInsets.all(20),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(24),
-              borderSide: BorderSide.none,
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(24),
-              borderSide: BorderSide(color: colors.primary, width: 2),
-            ),
-          ),
         ),
         const SizedBox(height: 20),
         Row(
@@ -302,7 +299,10 @@ class _EntryEditor extends StatelessWidget {
             const SizedBox(width: 10),
             IconButton.filledTonal(
               tooltip: 'Add images',
-              onPressed: entry.isAddingMedia ? null : onPickImages,
+              onPressed:
+                  entry.isAddingMedia || entry.isSaving || isGeneratingSummary
+                  ? null
+                  : onPickImages,
               icon: entry.isAddingMedia
                   ? SizedBox.square(
                       dimension: 18,

@@ -8,6 +8,7 @@ enum TimeFormat { hour24, hour12 }
 class AppSettings {
   const AppSettings({
     this.isDarkMode = false,
+    this.fontFamily = '',
     this.accentColorValue = defaultAccentColorValue,
     this.backupsEnabled = false,
     this.newsInterests = const [],
@@ -29,6 +30,7 @@ class AppSettings {
   static const defaultAccentColorValue = 0xffa2391a;
 
   final bool isDarkMode;
+  final String fontFamily;
   final int accentColorValue;
   final bool backupsEnabled;
   final List<String> newsInterests;
@@ -48,6 +50,7 @@ class AppSettings {
 
   AppSettings copyWith({
     bool? isDarkMode,
+    String? fontFamily,
     int? accentColorValue,
     bool? backupsEnabled,
     List<String>? newsInterests,
@@ -67,6 +70,7 @@ class AppSettings {
   }) {
     return AppSettings(
       isDarkMode: isDarkMode ?? this.isDarkMode,
+      fontFamily: fontFamily ?? this.fontFamily,
       accentColorValue: accentColorValue ?? this.accentColorValue,
       backupsEnabled: backupsEnabled ?? this.backupsEnabled,
       newsInterests: newsInterests ?? this.newsInterests,

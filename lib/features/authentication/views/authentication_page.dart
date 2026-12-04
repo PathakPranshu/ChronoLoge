@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/widgets/journal_cover.dart';
 import '../models/auth_mode.dart';
 import '../viewmodels/authentication_view_model.dart';
 
@@ -60,30 +61,11 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 20, 24, 32),
       children: [
-        Center(
-          child: Container(
-            width: 72,
-            height: 72,
-            decoration: BoxDecoration(
-              color: colors.primaryContainer,
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Icon(
-              Icons.auto_stories_outlined,
-              size: 34,
-              color: colors.onPrimaryContainer,
-            ),
-          ),
+        JournalCover(
+          caption: 'ChronoLoge',
+          title: isSignIn ? 'Welcome back' : 'Create your account',
         ),
-        const SizedBox(height: 24),
-        Text(
-          isSignIn ? 'Welcome back' : 'Create your account',
-          textAlign: TextAlign.center,
-          style: theme.textTheme.headlineMedium?.copyWith(
-            fontWeight: FontWeight.normal,
-          ),
-        ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 20),
         SegmentedButton<AuthMode>(
           showSelectedIcon: false,
           segments: const [

@@ -5,8 +5,11 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
+
+import '../utils/file_helpers.dart';
 
 /// Encrypts diary files and creates short-lived clear copies for playback.
 class MediaEncryptionService {
@@ -22,6 +25,42 @@ class MediaEncryptionService {
   final Random _random = Random.secure();
   Future<SecretKey>? _keyFuture;
   Future<void>? _playbackCleanup;
+
+  // Yields each imported image after it is saved and encrypted.
+  Stream<String> storeDiaryImages(
+    String dateKey,
+    List<XFile> images, {
+    bool forSnippet = false,
+  }) async* {
+    if (images.isEmpty) return;
+    final documents = await getApplicationDocumentsDirectory();
+    final directory = Directory(
+      path.join(
+        documents.path,
+        'diary_images',
+        dateKey,
+        forSnippet ? 'snippets' : null,
+      ),
+    );
+    await directory.create(recursive: true);
+
+    for (var index = 0; index < images.length; index++) {
+      final image = images[index];
+      final extension = path.extension(image.path).toLowerCase();
+      final fileName =
+          '${DateTime.now().microsecondsSinceEpoch}_$index'
+          '${extension.isEmpty ? '.jpg' : extension}';
+      final destination = path.join(directory.path, fileName);
+      try {
+        await image.saveTo(destination);
+        await encryptFile(destination);
+      } catch (_) {
+        await deleteFileIfPresent(destination);
+        rethrow;
+      }
+      yield destination;
+    }
+  }
 
   // Encrypts a media file in place, leaving already encrypted files untouched.
   Future<void> encryptFile(String filePath) async {

@@ -14,6 +14,7 @@ import '../../notifications/viewmodels/notification_view_model.dart';
 import '../../security/views/app_lock_settings_card.dart';
 import '../../tracking/viewmodels/background_tracking_controller.dart';
 import '../models/app_settings.dart';
+import 'app_font_setting.dart';
 import '../viewmodels/cloud_backup_view_model.dart';
 import '../viewmodels/settings_view_model.dart';
 
@@ -26,7 +27,6 @@ class SettingsPage extends ConsumerStatefulWidget {
 }
 
 enum _SettingsSection {
-  account,
   security,
   personalization,
   automaticDiary,
@@ -68,285 +68,329 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final settings = ref.watch(settingsViewModelProvider);
     final signedInUser = ref.watch(authenticatedUserProvider).value;
     final authentication = ref.watch(authenticationViewModelProvider);
+    final theme = Theme.of(context);
+    final name = signedInUser?.displayName?.trim() ?? '';
+    final email = signedInUser?.email?.trim() ?? '';
     return SafeArea(
-      child: settings.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, stackTrace) => Center(
-          child: FilledButton.icon(
-            onPressed: () => ref.invalidate(settingsViewModelProvider),
-            icon: const Icon(Icons.refresh),
-            label: const Text('Try again'),
-          ),
-        ),
-        data: (settings) => ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            Text('Settings', style: Theme.of(context).textTheme.displaySmall),
-            const SizedBox(height: 16),
-            _CollapsibleSettingsSection(
-              title: 'Account',
-              icon: Icons.account_circle_outlined,
-              isExpanded: _openSection == _SettingsSection.account,
-              onTap: () => _toggleSection(_SettingsSection.account),
-              child: Card(
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: const Icon(Icons.account_circle_outlined),
-                      title: Text(
-                        signedInUser == null
-                            ? 'Sign in'
-                            : signedInUser.displayName?.trim().isNotEmpty ==
-                                  true
-                            ? signedInUser.displayName!
-                            : 'Account',
-                      ),
-                      subtitle: Text(
-                        signedInUser?.email ?? 'Sync and back up your diary',
-                      ),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: _openAuthentication,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxHeight < 420;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!compact)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      'Settings',
+                      style: theme.textTheme.displaySmall,
                     ),
-                    if (signedInUser != null) ...[
-                      const Divider(height: 1),
-                      ListTile(
-                        leading: const Icon(Icons.badge_outlined),
-                        title: const Text('Display name'),
-                        subtitle: Text(
-                          signedInUser.displayName?.trim().isNotEmpty == true
-                              ? signedInUser.displayName!
-                              : 'Add your name',
-                        ),
-                        trailing: authentication.isLoading
-                            ? const SizedBox.square(
-                                dimension: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.edit_outlined),
-                        onTap: authentication.isLoading
-                            ? null
-                            : () => _changeDisplayName(
-                                signedInUser.displayName ?? '',
-                              ),
-                      ),
-                    ],
-                  ],
+                  ),
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  compact ? 4 : 0,
+                  16,
+                  compact ? 4 : 12,
+                ),
+                child: _AccountHeader(
+                  signedIn: signedInUser != null,
+                  name: name,
+                  email: email,
+                  compact: compact,
+                  onOpen: _openAuthentication,
+                  onEdit: signedInUser != null && !authentication.isLoading
+                      ? () => _changeDisplayName(name)
+                      : null,
                 ),
               ),
-            ),
-            _CollapsibleSettingsSection(
-              title: 'Privacy & security',
-              icon: Icons.security_rounded,
-              isExpanded: _openSection == _SettingsSection.security,
-              onTap: () => _toggleSection(_SettingsSection.security),
-              child: signedInUser == null
-                  ? const Card(
-                      child: ListTile(
-                        title: Text('Sign in to manage the app lock'),
-                      ),
-                    )
-                  : AppLockSettingsCard(userId: signedInUser.uid),
-            ),
-            _CollapsibleSettingsSection(
-              title: 'Personalization',
-              icon: Icons.tune_rounded,
-              isExpanded: _openSection == _SettingsSection.personalization,
-              onTap: () => _toggleSection(_SettingsSection.personalization),
-              child: _PersonalizationCard(
-                settings: settings,
-                accentColors: _accentColors,
-              ),
-            ),
-            _CollapsibleSettingsSection(
-              title: 'Automatic diary',
-              icon: Icons.auto_awesome_outlined,
-              isExpanded: _openSection == _SettingsSection.automaticDiary,
-              onTap: () => _toggleSection(_SettingsSection.automaticDiary),
-              child: Column(
-                children: [
-                  const _BackgroundLocationCard(),
-                  Card(
-                    child: SwitchListTile.adaptive(
-                      secondary: const Icon(Icons.directions_outlined),
-                      title: const Text('Improve travel detection'),
-                      subtitle: const Text(
-                        'Use your phone’s motion activity to recognize walking, cycling, or vehicle trips.',
-                      ),
-                      value: settings.tripMotionEnabled,
-                      onChanged: (enabled) async {
-                        final messenger = ScaffoldMessenger.of(context);
-                        final viewModel = ref.read(
-                          settingsViewModelProvider.notifier,
-                        );
-                        try {
-                          if (!await viewModel.setTripMotionEnabled(enabled) &&
-                              messenger.mounted) {
-                            messenger.showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Motion access is unavailable. Trips will use GPS.',
-                                ),
-                              ),
-                            );
-                          }
-                        } catch (_) {
-                          if (messenger.mounted) {
-                            messenger.showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Could not save the travel detection setting.',
-                                ),
-                              ),
-                            );
-                          }
-                        }
-                      },
+              Expanded(
+                child: settings.when(
+                  loading: () =>
+                      const Center(child: CircularProgressIndicator()),
+                  error: (error, stackTrace) => Center(
+                    child: FilledButton.icon(
+                      onPressed: () =>
+                          ref.invalidate(settingsViewModelProvider),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try again'),
                     ),
                   ),
-                  Card(
-                    child: SwitchListTile.adaptive(
-                      secondary: const Icon(Icons.place_outlined),
-                      title: const Text('Neighbourhoods'),
-                      subtitle: const Text(
-                        'Share stop coordinates with Wikimedia for public place details. '
-                        'Opening a place photo can also look up the stop in Google Maps.',
-                      ),
-                      value: settings.landmarkRecognitionEnabled,
-                      onChanged: (enabled) => ref
-                          .read(settingsViewModelProvider.notifier)
-                          .setLandmarkRecognitionEnabled(enabled),
-                    ),
-                  ),
-                  Card(
-                    child: SwitchListTile.adaptive(
-                      title: const Text('Automatic AI summaries'),
-                      subtitle: const Text(
-                        'After midnight, send the completed day’s timeline to Gemini for a draft. '
-                        'News interests can add a short snippet with sources.',
-                      ),
-                      value: settings.automaticSummariesEnabled,
-                      onChanged: signedInUser == null
-                          ? null
-                          : (enabled) async {
-                              try {
-                                await ref
-                                    .read(settingsViewModelProvider.notifier)
-                                    .setAutomaticSummariesEnabled(enabled);
-                              } catch (_) {
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        'Could not save the summary setting.',
-                                      ),
-                                    ),
-                                  );
-                                }
-                              }
-                            },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            _CollapsibleSettingsSection(
-              title: 'Notifications',
-              icon: Icons.notifications_outlined,
-              isExpanded: _openSection == _SettingsSection.notifications,
-              onTap: () => _toggleSection(_SettingsSection.notifications),
-              child: const _NotificationsCard(),
-            ),
-            _CollapsibleSettingsSection(
-              title: 'Integrations',
-              icon: Icons.extension_outlined,
-              isExpanded: _openSection == _SettingsSection.integrations,
-              onTap: () => _toggleSection(_SettingsSection.integrations),
-              child: const _HealthIntegrationCard(),
-            ),
-            _CollapsibleSettingsSection(
-              title: 'News interests',
-              icon: Icons.newspaper_outlined,
-              isExpanded: _openSection == _SettingsSection.news,
-              onTap: () => _toggleSection(_SettingsSection.news),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  data: (settings) => ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                     children: [
-                      const Text(
-                        'Add topics for the news snippet in automatic diary summaries.',
+                      const _GroupHeading('Diary preferences'),
+                      _CollapsibleSettingsSection(
+                        title: 'Personalization',
+                        detail: settings.isDarkMode
+                            ? 'Dark theme'
+                            : 'Light theme',
+                        icon: Icons.tune_rounded,
+                        isExpanded:
+                            _openSection == _SettingsSection.personalization,
+                        onTap: () =>
+                            _toggleSection(_SettingsSection.personalization),
+                        child: _PersonalizationCard(
+                          settings: settings,
+                          accentColors: _accentColors,
+                        ),
                       ),
-                      const SizedBox(height: 14),
-                      TextField(
-                        controller: _newsInterestController,
-                        textInputAction: TextInputAction.done,
-                        onSubmitted: (_) => _addNewsInterest(),
-                        decoration: InputDecoration(
-                          hintText: 'e.g. technology, local sports',
-                          prefixIcon: const Icon(Icons.newspaper_outlined),
-                          suffixIcon: IconButton(
-                            tooltip: 'Add interest',
-                            onPressed: _addNewsInterest,
-                            icon: const Icon(Icons.add),
+                      _CollapsibleSettingsSection(
+                        title: 'Automatic diary',
+                        detail: settings.automaticTrackingEnabled
+                            ? 'Tracking enabled'
+                            : 'Tracking paused',
+                        icon: Icons.auto_awesome_outlined,
+                        isExpanded:
+                            _openSection == _SettingsSection.automaticDiary,
+                        onTap: () =>
+                            _toggleSection(_SettingsSection.automaticDiary),
+                        child: Column(
+                          children: [
+                            const _BackgroundLocationCard(),
+                            Card(
+                              child: SwitchListTile.adaptive(
+                                secondary: const Icon(
+                                  Icons.directions_outlined,
+                                ),
+                                title: const Text('Improve travel detection'),
+                                subtitle: const Text(
+                                  'Use your phone’s motion activity to recognize walking, cycling, or vehicle trips.',
+                                ),
+                                value: settings.tripMotionEnabled,
+                                onChanged: (enabled) async {
+                                  final messenger = ScaffoldMessenger.of(
+                                    context,
+                                  );
+                                  final viewModel = ref.read(
+                                    settingsViewModelProvider.notifier,
+                                  );
+                                  try {
+                                    if (!await viewModel.setTripMotionEnabled(
+                                          enabled,
+                                        ) &&
+                                        messenger.mounted) {
+                                      messenger.showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Motion access is unavailable. Trips will use GPS.',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  } catch (_) {
+                                    if (messenger.mounted) {
+                                      messenger.showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Could not save the travel detection setting.',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  }
+                                },
+                              ),
+                            ),
+                            Card(
+                              child: SwitchListTile.adaptive(
+                                secondary: const Icon(Icons.place_outlined),
+                                title: const Text('Neighbourhoods'),
+                                subtitle: const Text(
+                                  'Share stop coordinates with Wikimedia for public place details. '
+                                  'Opening a place photo can also look up the stop in Google Maps.',
+                                ),
+                                value: settings.landmarkRecognitionEnabled,
+                                onChanged: (enabled) => ref
+                                    .read(settingsViewModelProvider.notifier)
+                                    .setLandmarkRecognitionEnabled(enabled),
+                              ),
+                            ),
+                            Card(
+                              child: SwitchListTile.adaptive(
+                                title: const Text('Automatic AI summaries'),
+                                subtitle: const Text(
+                                  'After midnight, send the completed day’s timeline to Gemini for a draft. '
+                                  'News interests can add a short snippet with sources.',
+                                ),
+                                value: settings.automaticSummariesEnabled,
+                                onChanged: signedInUser == null
+                                    ? null
+                                    : (enabled) async {
+                                        try {
+                                          await ref
+                                              .read(
+                                                settingsViewModelProvider
+                                                    .notifier,
+                                              )
+                                              .setAutomaticSummariesEnabled(
+                                                enabled,
+                                              );
+                                        } catch (_) {
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                                  const SnackBar(
+                                                    content: Text(
+                                                      'Could not save the summary setting.',
+                                                    ),
+                                                  ),
+                                                );
+                                          }
+                                        }
+                                      },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      _CollapsibleSettingsSection(
+                        title: 'Notifications',
+                        detail: settings.notificationsEnabled
+                            ? 'Enabled'
+                            : 'Off',
+                        icon: Icons.notifications_outlined,
+                        isExpanded:
+                            _openSection == _SettingsSection.notifications,
+                        onTap: () =>
+                            _toggleSection(_SettingsSection.notifications),
+                        child: const _NotificationsCard(),
+                      ),
+                      _CollapsibleSettingsSection(
+                        title: 'Integrations',
+                        detail: settings.healthIntegrationEnabled
+                            ? 'Health enabled'
+                            : 'Health',
+                        icon: Icons.extension_outlined,
+                        isExpanded:
+                            _openSection == _SettingsSection.integrations,
+                        onTap: () =>
+                            _toggleSection(_SettingsSection.integrations),
+                        child: const _HealthIntegrationCard(),
+                      ),
+                      _CollapsibleSettingsSection(
+                        title: 'News interests',
+                        detail: settings.newsInterests.isEmpty
+                            ? 'Choose topics'
+                            : settings.newsInterests.join(' · '),
+                        icon: Icons.newspaper_outlined,
+                        isExpanded: _openSection == _SettingsSection.news,
+                        onTap: () => _toggleSection(_SettingsSection.news),
+                        child: Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Add topics for the news snippet in automatic diary summaries.',
+                                ),
+                                const SizedBox(height: 14),
+                                TextField(
+                                  controller: _newsInterestController,
+                                  textInputAction: TextInputAction.done,
+                                  onSubmitted: (_) => _addNewsInterest(),
+                                  decoration: InputDecoration(
+                                    hintText: 'e.g. technology, local sports',
+                                    prefixIcon: const Icon(
+                                      Icons.newspaper_outlined,
+                                    ),
+                                    suffixIcon: IconButton(
+                                      tooltip: 'Add interest',
+                                      onPressed: _addNewsInterest,
+                                      icon: const Icon(Icons.add),
+                                    ),
+                                  ),
+                                ),
+                                if (settings.newsInterests.isNotEmpty) ...[
+                                  const SizedBox(height: 14),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      for (final interest
+                                          in settings.newsInterests)
+                                        InputChip(
+                                          label: Text(interest),
+                                          onDeleted: () => ref
+                                              .read(
+                                                settingsViewModelProvider
+                                                    .notifier,
+                                              )
+                                              .removeNewsInterest(interest),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                      if (settings.newsInterests.isNotEmpty) ...[
-                        const SizedBox(height: 14),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final interest in settings.newsInterests)
-                              InputChip(
-                                label: Text(interest),
-                                onDeleted: () => ref
-                                    .read(settingsViewModelProvider.notifier)
-                                    .removeNewsInterest(interest),
-                              ),
-                          ],
+                      const _GroupHeading('Privacy & data'),
+                      _CollapsibleSettingsSection(
+                        title: 'Privacy & security',
+                        detail: 'PIN and biometrics',
+                        icon: Icons.security_rounded,
+                        isExpanded: _openSection == _SettingsSection.security,
+                        onTap: () => _toggleSection(_SettingsSection.security),
+                        child: signedInUser == null
+                            ? const Card(
+                                child: ListTile(
+                                  title: Text('Sign in to manage the app lock'),
+                                ),
+                              )
+                            : AppLockSettingsCard(userId: signedInUser.uid),
+                      ),
+                      _CollapsibleSettingsSection(
+                        title: 'Backups',
+                        detail: settings.backupsEnabled
+                            ? 'Cloud backups enabled'
+                            : 'Cloud backups off',
+                        icon: Icons.cloud_outlined,
+                        isExpanded: _openSection == _SettingsSection.backups,
+                        onTap: () => _toggleSection(_SettingsSection.backups),
+                        child: const _CloudBackupCard(),
+                      ),
+                      _CollapsibleSettingsSection(
+                        title: 'Storage',
+                        detail: 'Manage deleted entries',
+                        icon: Icons.storage_outlined,
+                        isExpanded: _openSection == _SettingsSection.storage,
+                        onTap: () => _toggleSection(_SettingsSection.storage),
+                        child: Card(
+                          child: ListTile(
+                            leading: const Icon(Icons.delete_outline_rounded),
+                            title: const Text('Trash'),
+                            subtitle: const Text(
+                              'Deleted entries are kept for 30 days',
+                            ),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: _openTrash,
+                          ),
                         ),
-                      ],
+                      ),
+                      _CollapsibleSettingsSection(
+                        title: 'Diagnostics',
+                        detail: 'Tracking logs and device checks',
+                        icon: Icons.bug_report_outlined,
+                        isExpanded:
+                            _openSection == _SettingsSection.diagnostics,
+                        onTap: () =>
+                            _toggleSection(_SettingsSection.diagnostics),
+                        child: const _DiagnosticsCard(),
+                      ),
+                      const SizedBox(height: 12),
                     ],
                   ),
                 ),
               ),
-            ),
-            _CollapsibleSettingsSection(
-              title: 'Backups',
-              icon: Icons.cloud_outlined,
-              isExpanded: _openSection == _SettingsSection.backups,
-              onTap: () => _toggleSection(_SettingsSection.backups),
-              child: const _CloudBackupCard(),
-            ),
-            _CollapsibleSettingsSection(
-              title: 'Storage',
-              icon: Icons.storage_outlined,
-              isExpanded: _openSection == _SettingsSection.storage,
-              onTap: () => _toggleSection(_SettingsSection.storage),
-              child: Card(
-                child: ListTile(
-                  leading: const Icon(Icons.delete_outline_rounded),
-                  title: const Text('Trash'),
-                  subtitle: const Text('Deleted entries are kept for 30 days'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _openTrash,
-                ),
-              ),
-            ),
-            _CollapsibleSettingsSection(
-              title: 'Diagnostics',
-              icon: Icons.bug_report_outlined,
-              isExpanded: _openSection == _SettingsSection.diagnostics,
-              onTap: () => _toggleSection(_SettingsSection.diagnostics),
-              child: const _DiagnosticsCard(),
-            ),
-            const SizedBox(height: 12),
-          ],
-        ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -401,7 +445,134 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 }
 
-// A tappable Settings heading that reveals one group of controls.
+class _AccountHeader extends StatelessWidget {
+  const _AccountHeader({
+    required this.signedIn,
+    required this.name,
+    required this.email,
+    required this.compact,
+    required this.onOpen,
+    required this.onEdit,
+  });
+  final bool signedIn, compact;
+  final String name, email;
+  final VoidCallback onOpen;
+  final VoidCallback? onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final identity = name.isNotEmpty ? name : email;
+    final label = signedIn
+        ? (identity.isEmpty ? 'Your account' : identity)
+        : 'Sign in';
+    final initials = identity
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .take(2)
+        .map((part) => part.characters.first.toUpperCase())
+        .join();
+    return Material(
+      color: colors.primaryContainer,
+      borderRadius: BorderRadius.circular(compact ? 16 : 24),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              onTap: onOpen,
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: compact ? 7 : 14,
+                ),
+                child: Row(
+                  children: [
+                    ExcludeSemantics(
+                      child: CircleAvatar(
+                        radius: compact ? 17 : 23,
+                        backgroundColor: colors.primary,
+                        foregroundColor: colors.onPrimary,
+                        child: initials.isEmpty
+                            ? const Icon(Icons.person_outline_rounded)
+                            : Text(
+                                initials,
+                                style: TextStyle(fontSize: compact ? 17 : 22),
+                              ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: colors.onPrimaryContainer,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (signedIn && name.isNotEmpty && email.isNotEmpty)
+                            Text(
+                              email,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: colors.onPrimaryContainer,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: colors.onPrimaryContainer,
+                      size: 20,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (signedIn) ...[
+            SizedBox(
+              height: 24,
+              child: VerticalDivider(
+                width: 1,
+                color: colors.onPrimaryContainer.withValues(alpha: .2),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Edit display name',
+              onPressed: onEdit,
+              color: colors.onPrimaryContainer,
+              icon: const Icon(Icons.edit_outlined, size: 19),
+            ),
+            const SizedBox(width: 4),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _GroupHeading extends StatelessWidget {
+  const _GroupHeading(this.title);
+  final String title;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(6, 14, 6, 10),
+    child: Semantics(
+      header: true,
+      child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+    ),
+  );
+}
+
 class _PersonalizationCard extends ConsumerWidget {
   const _PersonalizationCard({
     required this.settings,
@@ -436,6 +607,8 @@ class _PersonalizationCard extends ConsumerWidget {
             value: settings.isDarkMode,
             onChanged: settingsController.setDarkMode,
           ),
+          const Divider(height: 1),
+          AppFontSetting(selected: settings.fontFamily),
           const Divider(height: 1),
           Padding(
             padding: const EdgeInsets.all(16),
@@ -515,6 +688,7 @@ class _PersonalizationCard extends ConsumerWidget {
 class _CollapsibleSettingsSection extends StatelessWidget {
   const _CollapsibleSettingsSection({
     required this.title,
+    required this.detail,
     required this.icon,
     required this.isExpanded,
     required this.onTap,
@@ -522,6 +696,7 @@ class _CollapsibleSettingsSection extends StatelessWidget {
   });
 
   final String title;
+  final String detail;
   final IconData icon;
   final bool isExpanded;
   final VoidCallback onTap;
@@ -532,35 +707,73 @@ class _CollapsibleSettingsSection extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Column(
         children: [
           Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: onTap,
+            color: isExpanded
+                ? colors.primaryContainer.withValues(alpha: .45)
+                : colors.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 14,
-                ),
-                child: Row(
-                  children: [
-                    Icon(icon, color: colors.primary),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: Theme.of(context).textTheme.titleMedium,
+              side: BorderSide(color: colors.outlineVariant),
+            ),
+            child: Semantics(
+              expanded: isExpanded,
+              button: true,
+              child: InkWell(
+                onTap: onTap,
+                borderRadius: BorderRadius.circular(16),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: isExpanded
+                              ? colors.primary
+                              : colors.secondaryContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          icon,
+                          size: 19,
+                          color: isExpanded
+                              ? colors.onPrimary
+                              : colors.onSecondaryContainer,
+                        ),
                       ),
-                    ),
-                    AnimatedRotation(
-                      turns: isExpanded ? 0.5 : 0,
-                      duration: const Duration(milliseconds: 180),
-                      child: const Icon(Icons.keyboard_arrow_down_rounded),
-                    ),
-                  ],
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            Text(
+                              detail,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: colors.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      AnimatedRotation(
+                        turns: isExpanded ? 0.5 : 0,
+                        duration: const Duration(milliseconds: 180),
+                        child: const Icon(Icons.keyboard_arrow_down_rounded),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -570,10 +783,7 @@ class _CollapsibleSettingsSection extends StatelessWidget {
             curve: Curves.easeOutCubic,
             alignment: Alignment.topCenter,
             child: isExpanded
-                ? Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: child,
-                  )
+                ? Padding(padding: const EdgeInsets.only(top: 6), child: child)
                 : const SizedBox(width: double.infinity),
           ),
         ],

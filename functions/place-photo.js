@@ -1,4 +1,4 @@
-const { landmarkTypes, nearestVenues, searchRadiusMetres, venueTypes } =
+const { landmarkTypes, nearestVenues, nearbySearchBody, venueTypes } =
   require("./match-reviewed-venue");
 
 const largeVenueTypes = ["shopping_mall", "school", "primary_school", "secondary_school", "university"];
@@ -54,31 +54,20 @@ async function loadPlacePhoto({ fix, placeId, key, request = fetch }) {
     const nearby = await read(
       "places:searchNearby",
       "places.id,places.displayName,places.location,places.primaryType,places.photos",
-      {
-        includedPrimaryTypes: photoVenueTypes,
-        rankPreference: "DISTANCE",
-        maxResultCount: 10,
-        locationRestriction: {
-          circle: {
-            center: { latitude: fix.latitude, longitude: fix.longitude },
-            radius: searchRadiusMetres,
-          },
-        },
-      },
+      nearbySearchBody(fix, photoVenueTypes),
     );
     const match = matchPhotoVenue(fix, nearby?.places ?? []);
     if (match.choices.length) return { choices: match.choices };
     place = match.place;
   }
-  if (!place) return {};
-
-  const id = place.id;
+  const id = place?.id;
+  if (!isPlaceId(id)) return {};
   const photo = place.photos?.find(({ name }) => {
     const parts = typeof name === "string" ? name.split("/") : [];
     return parts.length === 4 && parts[0] === "places" && parts[1] === id &&
       parts[2] === "photos" && /^[A-Za-z0-9_-]+$/.test(parts[3]);
   });
-  if (!isPlaceId(id) || !photo) return isPlaceId(id) ? { placeId: id } : {};
+  if (!photo) return { placeId: id };
 
   const image = await read(`${photo.name}/media?maxWidthPx=960&skipHttpRedirect=true`);
   if (!image?.photoUri) return { placeId: id };

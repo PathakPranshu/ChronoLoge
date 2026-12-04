@@ -1,19 +1,20 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:latlong2/latlong.dart';
 
 import '../../../core/constants/media_constants.dart';
+import '../../../core/models/timeline_item.dart';
 import '../../../core/services/neighbourhood.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/utils/file_helpers.dart';
 import '../../../core/widgets/encrypted_media_image.dart';
+import '../../../core/widgets/journal_editor.dart';
 import '../../../core/widgets/mood_picker.dart';
-import '../../../core/widgets/neighbourhood_header.dart';
-import '../../../core/widgets/place_photo_button.dart';
+import '../../../core/widgets/journal_cover.dart';
+import '../../../core/widgets/day_route_map.dart';
+import '../../../core/widgets/journal_event_card.dart';
 import '../../../core/widgets/voice_memo_player.dart';
 import '../../entries/viewmodels/diary_view_model.dart';
 import '../../settings/models/app_settings.dart';
@@ -34,26 +35,28 @@ class TodayPage extends ConsumerStatefulWidget {
 
 class _TodayPageState extends ConsumerState<TodayPage> {
   final TextEditingController _titleController = TextEditingController();
-  final TextEditingController _textController = TextEditingController();
+  final _textController = JournalController();
   Timer? _autoSaveTimer;
   String? _loadedDate;
-  String? _pendingTitle;
-  String? _pendingText;
+  ({String date, String title, String text, String rich})? _draft;
+  (String, String, String?)? _loadedContent;
+  StreamSubscription<dynamic>? _documentChanges;
+  late TodayViewModel _model;
   bool _saveInProgress = false;
 
   @override
   void dispose() {
+    _documentChanges?.cancel();
     _autoSaveTimer?.cancel();
-    final pendingTitle = _pendingTitle;
-    final pendingText = _pendingText;
-    if (pendingTitle != null || pendingText != null) {
+    final draft = _draft;
+    if (draft != null) {
       unawaited(
-        ref
-            .read(todayViewModelProvider.notifier)
-            .saveManualContent(
-              title: pendingTitle ?? _titleController.text,
-              text: pendingText ?? _textController.text,
-            ),
+        _model.saveManualContent(
+          dateKey: draft.date,
+          title: draft.title,
+          text: draft.text,
+          richText: draft.rich,
+        ),
       );
     }
     _titleController.dispose();
@@ -63,6 +66,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
 
   @override
   Widget build(BuildContext context) {
+    _model = ref.read(todayViewModelProvider.notifier);
     final today = ref.watch(todayViewModelProvider);
     final todayValue = today.value;
     final timeFormat = ref.watch(
@@ -80,11 +84,20 @@ class _TodayPageState extends ConsumerState<TodayPage> {
             onRetry: () => ref.read(todayViewModelProvider.notifier).refresh(),
           ),
           data: (today) {
-            if (_loadedDate != today.dateKey) {
+            final saved = (today.title, today.text, today.richText);
+            if (_loadedDate != today.dateKey ||
+                (_loadedContent != saved &&
+                    _draft == null &&
+                    !_saveInProgress)) {
               _loadedDate = today.dateKey;
               _titleController.text = today.title;
-              _textController.text = today.text;
+              _documentChanges?.cancel();
+              _textController.load(today.text, today.richText);
+              _documentChanges = _textController.document.changes.listen(
+                (_) => _queueAutoSave(),
+              );
             }
+            _loadedContent = saved;
             final content = _TodayContent(
               today: today,
               titleController: _titleController,
@@ -116,12 +129,13 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       ),
       floatingActionButton: todayValue == null || !todayValue.isAutomaticMode
           ? null
-          : FloatingActionButton(
+          : FloatingActionButton.extended(
               tooltip: 'Add snippet',
+              label: const Text('Add note'),
               onPressed: todayValue.isAddingSnippet
                   ? null
                   : () => _addSnippet(todayValue, timeFormat),
-              child: todayValue.isAddingSnippet
+              icon: todayValue.isAddingSnippet
                   ? const SizedBox.square(
                       dimension: 22,
                       child: CircularProgressIndicator(strokeWidth: 2),
@@ -132,8 +146,12 @@ class _TodayPageState extends ConsumerState<TodayPage> {
   }
 
   void _queueAutoSave() {
-    _pendingTitle = _titleController.text;
-    _pendingText = _textController.text;
+    _draft = (
+      date: _loadedDate!,
+      title: _titleController.text,
+      text: _textController.text,
+      rich: _textController.json,
+    );
     _autoSaveTimer?.cancel();
     _autoSaveTimer = Timer(const Duration(milliseconds: 750), _flushAutoSave);
   }
@@ -142,26 +160,23 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     _autoSaveTimer?.cancel();
     if (_saveInProgress) return;
 
-    final title = _pendingTitle;
-    final text = _pendingText;
-    if (title == null && text == null) return;
-    _pendingTitle = null;
-    _pendingText = null;
+    final draft = _draft;
+    if (draft == null) return;
+    _draft = null;
     _saveInProgress = true;
     try {
-      await ref
-          .read(todayViewModelProvider.notifier)
-          .saveManualContent(
-            title: title ?? _titleController.text,
-            text: text ?? _textController.text,
-          );
+      await _model.saveManualContent(
+        dateKey: draft.date,
+        title: draft.title,
+        text: draft.text,
+        richText: draft.rich,
+      );
     } catch (_) {
-      _pendingTitle = title;
-      _pendingText = text;
+      _draft ??= draft;
       if (mounted) _showError('Could not autosave your changes.');
     } finally {
       _saveInProgress = false;
-      if ((_pendingTitle != null || _pendingText != null) && mounted) {
+      if (_draft != null && mounted) {
         _autoSaveTimer = Timer(
           const Duration(milliseconds: 750),
           _flushAutoSave,
@@ -209,7 +224,11 @@ class _TodayPageState extends ConsumerState<TodayPage> {
 
   Future<void> _pickImages() async {
     try {
-      await ref.read(todayViewModelProvider.notifier).pickImages();
+      final date = _loadedDate;
+      final paths = await ref
+          .read(todayViewModelProvider.notifier)
+          .pickImages();
+      if (mounted && date == _loadedDate) _textController.insertPhotos(paths);
     } catch (_) {
       if (mounted) _showError('Could not add those images. Please try again.');
     }
@@ -235,6 +254,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       await ref
           .read(todayViewModelProvider.notifier)
           .deleteImage(imageLocation);
+      if (mounted) _textController.removePhoto(imageLocation);
     } catch (_) {
       if (mounted) _showError('Could not delete that image.');
     }
@@ -310,7 +330,7 @@ class _TodayContent extends StatelessWidget {
 
   final TodayState today;
   final TextEditingController titleController;
-  final TextEditingController textController;
+  final JournalController textController;
   final TimeFormat timeFormat;
   final VoidCallback onManualContentChanged;
   final VoidCallback onTextEditingFinished;
@@ -328,515 +348,444 @@ class _TodayContent extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
-    return ListView(
-      physics: today.isAutomaticMode
-          ? const AlwaysScrollableScrollPhysics()
-          : null,
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 116),
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Today',
-                style: theme.textTheme.displaySmall?.copyWith(
-                  fontWeight: FontWeight.normal,
-                  letterSpacing: -1,
-                ),
-              ),
-            ),
-            SegmentedButton<bool>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(
-                visualDensity: VisualDensity.compact,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              segments: const [
-                ButtonSegment(value: true, label: Text('Auto')),
-                ButtonSegment(value: false, label: Text('Manual')),
-              ],
-              selected: {today.isAutomaticMode},
-              onSelectionChanged: (selection) =>
-                  onAutomaticModeChanged(selection.first),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          today.dateLabel,
-          style: theme.textTheme.titleMedium?.copyWith(
-            color: colors.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: 14),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
+    final heading = Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              _ContextPill(
-                icon: Icons.location_on_outlined,
-                label: today.locationLabel,
+              Expanded(
+                child: Text('Today', style: theme.textTheme.displaySmall),
               ),
-              const SizedBox(width: 10),
-              _ContextPill(
-                icon: Icons.cloud_outlined,
-                label: today.weatherLabel,
+              SegmentedButton<bool>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                segments: const [
+                  ButtonSegment(value: true, label: Text('Auto')),
+                  ButtonSegment(value: false, label: Text('Manual')),
+                ],
+                selected: {today.isAutomaticMode},
+                onSelectionChanged: (selection) =>
+                    onAutomaticModeChanged(selection.first),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 30),
-        if (today.isAutomaticMode)
-          _TimelineMapSection(
-            items: today.timelineItems,
-            timeFormat: timeFormat,
-            currentLocation: today.locationLabel,
-            currentWeather: today.weatherLabel,
-            currentStaySince: today.currentStaySince,
-            latitude: today.latitude,
-            longitude: today.longitude,
-            onItemTap: onEditSnippet,
-            onItemDelete: onDeleteSnippet,
-          )
-        else ...[
-          TextField(
-            controller: titleController,
-            textCapitalization: TextCapitalization.sentences,
-            onChanged: (_) => onManualContentChanged(),
-            onTapOutside: (_) {
-              FocusManager.instance.primaryFocus?.unfocus();
-              onTextEditingFinished();
-            },
-            decoration: const InputDecoration(hintText: 'Title'),
+          const SizedBox(height: 4),
+          Text(
+            today.dateLabel,
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
           ),
-          const SizedBox(height: 14),
-          TextField(
-            controller: textController,
-            minLines: 8,
-            maxLines: null,
-            keyboardType: TextInputType.multiline,
-            textCapitalization: TextCapitalization.sentences,
-            onChanged: (_) => onManualContentChanged(),
-            onTapOutside: (_) {
-              FocusManager.instance.primaryFocus?.unfocus();
-              onTextEditingFinished();
-            },
-            decoration: InputDecoration(
-              hintText: 'Write about today...',
-              filled: true,
-              fillColor: colors.surfaceContainerLow,
-              contentPadding: const EdgeInsets.all(20),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(24),
-                borderSide: BorderSide.none,
+        ],
+      ),
+    );
+    if (today.isAutomaticMode) {
+      return _AutomaticDay(
+        today: today,
+        heading: heading,
+        timeFormat: timeFormat,
+        onItemTap: onEditSnippet,
+        onItemDelete: onDeleteSnippet,
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
+      children: [
+        heading,
+        _LocationCover(
+          today: today,
+          use24Hour: timeFormat == TimeFormat.hour24,
+        ),
+        const SizedBox(height: 22),
+        TextField(
+          controller: titleController,
+          style: theme.textTheme.headlineSmall,
+          textCapitalization: TextCapitalization.sentences,
+          onChanged: (_) => onManualContentChanged(),
+          onTapOutside: (_) {
+            FocusManager.instance.primaryFocus?.unfocus();
+            onTextEditingFinished();
+          },
+          decoration: const InputDecoration(hintText: 'Title'),
+        ),
+        const SizedBox(height: 14),
+        JournalEditor(controller: textController, images: today.imageLocations),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            MoodPicker(selectedMood: today.mood, onSelected: onMoodSelected),
+            const SizedBox(width: 10),
+            IconButton.filledTonal(
+              tooltip: 'Record voice memo',
+              onPressed: onRecordVoiceMemo,
+              icon: Icon(Icons.mic_none_rounded, color: colors.primary),
+            ),
+            const SizedBox(width: 10),
+            IconButton.filledTonal(
+              tooltip: 'Add images',
+              onPressed: today.isPickingImages ? null : onPickImages,
+              icon: today.isPickingImages
+                  ? SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: colors.primary,
+                      ),
+                    )
+                  : Icon(
+                      Icons.add_photo_alternate_outlined,
+                      color: colors.primary,
+                    ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerRight,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            child: Text(
+              today.isSavingText ? 'Saving...' : 'Changes save automatically',
+              key: ValueKey(today.isSavingText),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
               ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(24),
-                borderSide: BorderSide(color: colors.primary, width: 2),
-              ),
+            ),
+          ),
+        ),
+        if (today.voiceMemoLocations.isNotEmpty) ...[
+          const SizedBox(height: 28),
+          Text(
+            'Voice memos',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 10),
+          for (
+            var index = 0;
+            index < today.voiceMemoLocations.length;
+            index++
+          ) ...[
+            VoiceMemoPlayer(
+              audioLocation: today.voiceMemoLocations[index],
+              memoNumber: index + 1,
+              showProgress: true,
+              onDelete: () =>
+                  onDeleteVoiceMemo(today.voiceMemoLocations[index]),
+            ),
+            if (index != today.voiceMemoLocations.length - 1)
+              const SizedBox(height: 8),
+          ],
+        ],
+        if (today.imageLocations.isNotEmpty) ...[
+          const SizedBox(height: 28),
+          Text(
+            'Photos',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              MoodPicker(selectedMood: today.mood, onSelected: onMoodSelected),
-              const SizedBox(width: 10),
-              IconButton.filledTonal(
-                tooltip: 'Record voice memo',
-                onPressed: onRecordVoiceMemo,
-                icon: Icon(Icons.mic_none_rounded, color: colors.primary),
-              ),
-              const SizedBox(width: 10),
-              IconButton.filledTonal(
-                tooltip: 'Add images',
-                onPressed: today.isPickingImages ? null : onPickImages,
-                icon: today.isPickingImages
-                    ? SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: colors.primary,
-                        ),
-                      )
-                    : Icon(
-                        Icons.add_photo_alternate_outlined,
-                        color: colors.primary,
-                      ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerRight,
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 180),
-              child: Text(
-                today.isSavingText ? 'Saving...' : 'Changes save automatically',
-                key: ValueKey(today.isSavingText),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
+          SizedBox(
+            height: 190,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: today.imageLocations.length,
+              separatorBuilder: (context, index) => const SizedBox(width: 12),
+              itemBuilder: (context, index) => _DiaryImage(
+                imageLocation: today.imageLocations[index],
+                onDelete: () => onDeleteImage(today.imageLocations[index]),
               ),
             ),
           ),
-          if (today.voiceMemoLocations.isNotEmpty) ...[
-            const SizedBox(height: 28),
-            Text(
-              'Voice memos',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 10),
-            for (
-              var index = 0;
-              index < today.voiceMemoLocations.length;
-              index++
-            ) ...[
-              VoiceMemoPlayer(
-                audioLocation: today.voiceMemoLocations[index],
-                memoNumber: index + 1,
-                showProgress: true,
-                onDelete: () =>
-                    onDeleteVoiceMemo(today.voiceMemoLocations[index]),
-              ),
-              if (index != today.voiceMemoLocations.length - 1)
-                const SizedBox(height: 8),
-            ],
-          ],
-          if (today.imageLocations.isNotEmpty) ...[
-            const SizedBox(height: 28),
-            Text(
-              'Photos',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 190,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: today.imageLocations.length,
-                separatorBuilder: (context, index) => const SizedBox(width: 12),
-                itemBuilder: (context, index) => _DiaryImage(
-                  imageLocation: today.imageLocations[index],
-                  onDelete: () => onDeleteImage(today.imageLocations[index]),
-                ),
-              ),
-            ),
-          ],
         ],
       ],
     );
   }
 }
 
-// Keeps the Timeline/Map tab choice local to this part of the page.
-class _TimelineMapSection extends StatefulWidget {
-  const _TimelineMapSection({
-    required this.items,
+enum _MomentFilter {
+  all('All moments'),
+  places('Places'),
+  personal('Personal');
+
+  const _MomentFilter(this.label);
+  final String label;
+}
+
+class _AutomaticDay extends StatefulWidget {
+  const _AutomaticDay({
+    required this.today,
+    required this.heading,
     required this.timeFormat,
-    required this.currentLocation,
-    required this.currentWeather,
-    required this.currentStaySince,
-    required this.latitude,
-    required this.longitude,
     required this.onItemTap,
     required this.onItemDelete,
   });
-
-  final List<TimelineItem> items;
+  final TodayState today;
+  final Widget heading;
   final TimeFormat timeFormat;
-  final String currentLocation;
-  final String currentWeather;
-  final DateTime? currentStaySince;
-  final double? latitude;
-  final double? longitude;
   final ValueChanged<TimelineItem> onItemTap;
   final ValueChanged<TimelineItem> onItemDelete;
-
   @override
-  State<_TimelineMapSection> createState() => _TimelineMapSectionState();
+  State<_AutomaticDay> createState() => _AutomaticDayState();
 }
 
-class _TimelineMapSectionState extends State<_TimelineMapSection>
+class _AutomaticDayState extends State<_AutomaticDay>
     with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
-  var _selectedTab = 0;
+  late final TabController _tabs;
+  _MomentFilter _filter = _MomentFilter.all;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
-    _tabController.addListener(_handleTabChange);
+    _tabs = TabController(length: 2, vsync: this)..addListener(_changeTab);
   }
+
+  void _changeTab() => setState(() {});
 
   @override
   void dispose() {
-    _tabController
-      ..removeListener(_handleTabChange)
-      ..dispose();
+    _tabs.removeListener(_changeTab);
+    _tabs.dispose();
     super.dispose();
   }
 
-  void _handleTabChange() {
-    if (_tabController.indexIsChanging ||
-        _selectedTab == _tabController.index) {
-      return;
-    }
-    setState(() => _selectedTab = _tabController.index);
-  }
-
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(text: 'Timeline'),
-            Tab(text: 'Map'),
-          ],
-        ),
-        const SizedBox(height: 18),
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 220),
-          child: _selectedTab == 0
-              ? _TimelineSection(
-                  key: const ValueKey('timeline'),
-                  items: widget.items,
-                  timeFormat: widget.timeFormat,
-                  currentLocation: widget.currentLocation,
-                  currentWeather: widget.currentWeather,
-                  currentStaySince: widget.currentStaySince,
-                  onItemTap: widget.onItemTap,
-                  onItemDelete: widget.onItemDelete,
-                )
-              : _CurrentLocationMap(
-                  key: const ValueKey('map'),
-                  latitude: widget.latitude,
-                  longitude: widget.longitude,
-                  locationLabel: widget.currentLocation,
-                ),
-        ),
-      ],
-    );
-  }
-}
-
-// Shows the current coordinates on the device map tiles.
-class _CurrentLocationMap extends StatelessWidget {
-  const _CurrentLocationMap({
-    super.key,
-    required this.latitude,
-    required this.longitude,
-    required this.locationLabel,
-  });
-
-  final double? latitude;
-  final double? longitude;
-  final String locationLabel;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final latitude = this.latitude;
-    final longitude = this.longitude;
-
-    if (latitude == null || longitude == null) {
-      final isLoading = locationLabel == 'Finding your location...';
-      return Container(
-        height: 330,
-        decoration: BoxDecoration(
-          color: colors.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(24),
-        ),
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (isLoading)
-                  const CircularProgressIndicator()
-                else
-                  Icon(
-                    Icons.location_off_outlined,
-                    size: 38,
-                    color: colors.onSurfaceVariant,
-                  ),
-                const SizedBox(height: 14),
-                Text(
-                  locationLabel,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    final currentPosition = LatLng(latitude, longitude);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(24),
-      child: SizedBox(
-        height: 330,
-        child: Stack(
-          children: [
-            FlutterMap(
-              key: ValueKey('$latitude,$longitude'),
-              options: MapOptions(
-                initialCenter: currentPosition,
-                initialZoom: 15,
-              ),
-              children: [
-                TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'com.example.chronologe',
-                ),
-                MarkerLayer(
-                  markers: [
-                    Marker(
-                      point: currentPosition,
-                      width: 48,
-                      height: 48,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: colors.primary.withValues(alpha: 0.2),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Center(
-                          child: Container(
-                            width: 20,
-                            height: 20,
-                            decoration: BoxDecoration(
-                              color: colors.primary,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: colors.onPrimary,
-                                width: 3,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const RichAttributionWidget(
-                  attributions: [
-                    TextSourceAttribution('OpenStreetMap contributors'),
-                  ],
-                ),
-              ],
-            ),
-            Positioned(
-              left: 12,
-              top: 12,
-              right: 12,
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors.surface.withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 9,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.my_location_rounded,
-                          size: 17,
-                          color: colors.primary,
-                        ),
-                        const SizedBox(width: 7),
-                        Flexible(
-                          child: Text(
-                            locationLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelLarge,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// Draws the automatic events in time order.
-class _TimelineSection extends StatelessWidget {
-  const _TimelineSection({
-    super.key,
-    required this.items,
-    required this.timeFormat,
-    required this.currentLocation,
-    required this.currentWeather,
-    required this.currentStaySince,
-    required this.onItemTap,
-    required this.onItemDelete,
-  });
-
-  final List<TimelineItem> items;
-  final TimeFormat timeFormat;
-  final String currentLocation;
-  final String currentWeather;
-  final DateTime? currentStaySince;
-  final ValueChanged<TimelineItem> onItemTap;
-  final ValueChanged<TimelineItem> onItemDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final hasStayStatus = currentStaySince != null;
-    final photoIndexes = Neighbourhood.photoIndexes(
-      items.map(
+    final today = widget.today;
+    final items = today.timelineItems;
+    final filtered = switch (_filter) {
+      _MomentFilter.all => items,
+      _MomentFilter.places => items.where((item) => item.isPlaceEvent).toList(),
+      _MomentFilter.personal => items.where((item) => item.isPersonal).toList(),
+    };
+    final photos = Neighbourhood.photoIndexes(
+      filtered.map(
         (item) => item.imageLocations.isEmpty ? item.neighbourhood : null,
       ),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (items.isEmpty)
-          _CurrentContextTimelineItem(
-            occurredAt: DateTime.now(),
-            timeFormat: timeFormat,
-            locationLabel: currentLocation,
-            weatherLabel: currentWeather,
-          )
-        else
-          for (var index = 0; index < items.length; index++)
-            _TimelineItemCard(
-              item: items[index],
-              timeFormat: timeFormat,
-              showPhoto: photoIndexes.contains(index),
-              isLast: index == items.length - 1 && !hasStayStatus,
-              onTap: () => onItemTap(items[index]),
-              onDelete: () => onItemDelete(items[index]),
+    final visits = items
+        .where(
+          (item) =>
+              item.eventType == 'arrival' || item.eventType == 'new_place',
+        )
+        .length;
+    final use24Hour = widget.timeFormat == TimeFormat.hour24;
+    final mapOpen = _tabs.index == 1;
+    final theme = Theme.of(context);
+    return CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          sliver: SliverList.list(
+            children: [
+              widget.heading,
+              _LocationCover(
+                today: today,
+                use24Hour: use24Hour,
+                footer: Wrap(
+                  spacing: 18,
+                  runSpacing: 5,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (visits > 0)
+                      _CoverStat(
+                        Icons.place_outlined,
+                        '$visits ${visits == 1 ? 'visit' : 'visits'}',
+                      ),
+                    _CoverStat(
+                      Icons.timeline_rounded,
+                      '${items.length} ${items.length == 1 ? 'moment' : 'moments'}',
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              JournalTabs(const [
+                (Icons.timeline_rounded, 'Timeline'),
+                (Icons.map_outlined, 'Map'),
+              ], controller: _tabs),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      mapOpen ? 'Day route' : 'Day timeline',
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  ),
+                  if (!mapOpen)
+                    PopupMenuButton<_MomentFilter>(
+                      tooltip: 'Filter timeline',
+                      initialValue: _filter,
+                      onSelected: (filter) => setState(() => _filter = filter),
+                      itemBuilder: (_) => [
+                        for (final f in _MomentFilter.values)
+                          CheckedPopupMenuItem(
+                            value: f,
+                            checked: f == _filter,
+                            child: Text(f.label),
+                          ),
+                      ],
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 12,
+                          horizontal: 4,
+                        ),
+                        child: Row(
+                          children: [
+                            Text(
+                              _filter.label,
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: theme.colorScheme.primary,
+                              ),
+                            ),
+                            Icon(
+                              Icons.expand_more_rounded,
+                              color: theme.colorScheme.primary,
+                              size: 18,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (mapOpen)
+                DayRouteMap(
+                  items: items,
+                  use24Hour: use24Hour,
+                  onOpenMoment: widget.onItemTap,
+                  currentPosition: TimelineItem.mapPoint(
+                    today.latitude,
+                    today.longitude,
+                  ),
+                  currentLabel: today.locationLabel,
+                )
+              else if (items.isEmpty && _filter == _MomentFilter.all)
+                Card(
+                  child: ListTile(
+                    leading: Icon(
+                      Icons.my_location_rounded,
+                      color: theme.colorScheme.primary,
+                    ),
+                    title: Text(today.locationLabel),
+                    subtitle: Text(
+                      '${formatClockTime(DateTime.now(), use24Hour: use24Hour)} · ${today.weatherLabel}',
+                    ),
+                  ),
+                )
+              else if (filtered.isEmpty)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Text(switch (_filter) {
+                      _MomentFilter.all => 'Your first recorded moment will appear here. You can also add a note.',
+                      _MomentFilter.places => 'No place changes recorded yet.',
+                      _MomentFilter.personal => 'Your notes, photos, moods and voice memos will appear here.',
+                    }),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (!mapOpen)
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            sliver: SliverList.builder(
+              itemCount: filtered.length,
+              itemBuilder: (_, index) {
+                final item = filtered[index];
+                final editable = !item.source.startsWith('health:');
+                return JournalEventCard(
+                  key: ValueKey(item.id),
+                  item: item,
+                  use24Hour: use24Hour,
+                  isLast: index == filtered.length - 1,
+                  showPhoto: photos.contains(index),
+                  onEdit: editable ? () => widget.onItemTap(item) : null,
+                  onDelete: editable ? () => widget.onItemDelete(item) : null,
+                );
+              },
             ),
-        if (hasStayStatus)
-          _HereSinceStatus(since: currentStaySince!, timeFormat: timeFormat),
+          ),
+        if (!mapOpen &&
+            _filter == _MomentFilter.all &&
+            today.currentStaySince != null)
+          SliverToBoxAdapter(
+            child: _HereSinceStatus(
+              since: today.currentStaySince!,
+              timeFormat: widget.timeFormat,
+            ),
+          ),
+        const SliverToBoxAdapter(child: SizedBox(height: 96)),
       ],
     );
   }
+}
+
+class _LocationCover extends StatelessWidget {
+  const _LocationCover({
+    required this.today,
+    required this.use24Hour,
+    this.footer,
+  });
+  final TodayState today;
+  final bool use24Hour;
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    final last = today.latitude == null || today.longitude == null
+        ? today.timelineItems.reversed
+              .where(
+                (item) =>
+                    item.locationLabel.isNotEmpty && item.position != null,
+              )
+              .firstOrNull
+        : null;
+    if (last == null) {
+      return JournalCover(
+        caption: 'Current location',
+        title: today.locationLabel,
+        detail: today.weatherLabel,
+        footer: footer,
+      );
+    }
+    final time = formatClockTime(last.occurredAt, use24Hour: use24Hour);
+    return JournalCover(
+      caption: 'Last recorded location',
+      title: last.isNearby ? 'Near ${last.locationLabel}' : last.locationLabel,
+      detail: [
+        time,
+        if (last.weatherLabel.isNotEmpty) last.weatherLabel,
+      ].join(' · '),
+      detailIcon: Icons.schedule_rounded,
+      footer: footer,
+    );
+  }
+}
+
+class _CoverStat extends StatelessWidget {
+  const _CoverStat(this.icon, this.text);
+  final IconData icon;
+  final String text;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [Icon(icon), const SizedBox(width: 6), Text(text)],
+    ),
+  );
 }
 
 // Shows the beginning of the current stationary period below the latest event.
@@ -865,251 +814,16 @@ class _HereSinceStatus extends StatelessWidget {
               '$clock';
 
     return Padding(
-      padding: const EdgeInsets.only(left: 86, bottom: 18),
+      padding: const EdgeInsets.fromLTRB(62, 0, 20, 18),
       child: Row(
         children: [
           Icon(Icons.schedule_rounded, size: 18, color: colors.primary),
           const SizedBox(width: 8),
-          Text(
-            'Here since $label',
-            style: Theme.of(context).textTheme.bodyMedium
-                ?.copyWith(color: colors.onSurfaceVariant),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CurrentContextTimelineItem extends StatelessWidget {
-  const _CurrentContextTimelineItem({
-    required this.occurredAt,
-    required this.timeFormat,
-    required this.locationLabel,
-    required this.weatherLabel,
-  });
-
-  final DateTime occurredAt;
-  final TimeFormat timeFormat;
-  final String locationLabel;
-  final String weatherLabel;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 62,
-          child: Text(
-            formatClockTime(
-              occurredAt,
-              use24Hour: timeFormat == TimeFormat.hour24,
-            ),
-            style: Theme.of(context).textTheme.labelLarge,
-          ),
-        ),
-        Container(
-          width: 12,
-          height: 12,
-          margin: const EdgeInsets.only(top: 4),
-          decoration: BoxDecoration(
-            color: colors.primary,
-            shape: BoxShape.circle,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Card(
-            margin: EdgeInsets.zero,
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: _TimelineContext(
-                locationLabel: locationLabel,
-                weatherLabel: weatherLabel,
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _TimelineItemCard extends StatelessWidget {
-  const _TimelineItemCard({
-    required this.item,
-    required this.timeFormat,
-    required this.isLast,
-    required this.showPhoto,
-    required this.onTap,
-    required this.onDelete,
-  });
-
-  final TimelineItem item;
-  final TimeFormat timeFormat;
-  final bool isLast;
-  final bool showPhoto;
-  final VoidCallback onTap;
-  final VoidCallback onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final emoji = moodEmoji(item.mood);
-    final isHealthItem = item.source.startsWith('health:');
-    final neighbourhood = item.neighbourhood;
-    final locationLabel = neighbourhood == null ? item.locationLabel : '';
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 62,
+          Flexible(
             child: Text(
-              formatClockTime(
-                item.occurredAt,
-                use24Hour: timeFormat == TimeFormat.hour24,
-              ),
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
-          ),
-          Column(
-            children: [
-              Container(
-                width: 12,
-                height: 12,
-                margin: const EdgeInsets.only(top: 4),
-                decoration: BoxDecoration(
-                  color: colors.primary,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              if (!isLast)
-                Expanded(child: VerticalDivider(color: colors.outlineVariant)),
-            ],
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 18),
-              child: Card(
-                margin: EdgeInsets.zero,
-                child: InkWell(
-                  onTap: isHealthItem ? null : onTap,
-                  borderRadius: BorderRadius.circular(24),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (neighbourhood != null)
-                          NeighbourhoodHeader(
-                            place: neighbourhood,
-                            showPhoto: showPhoto,
-                            isNearby: item.isNearby,
-                          ),
-                        if (item.canLoadPlacePhoto &&
-                            (neighbourhood?.photo == null ||
-                                neighbourhood?.level !=
-                                    NeighbourhoodLevel.landmark) &&
-                            item.imageLocations.isEmpty)
-                          PlacePhotoButton(timelineItemId: item.id),
-                        if (locationLabel.isNotEmpty ||
-                            item.weatherLabel.isNotEmpty ||
-                            !isHealthItem) ...[
-                          Row(
-                            children: [
-                              Expanded(
-                                child:
-                                    locationLabel.isEmpty &&
-                                        item.weatherLabel.isEmpty
-                                    ? const SizedBox.shrink()
-                                    : _TimelineContext(
-                                        locationLabel: locationLabel,
-                                        weatherLabel: item.weatherLabel,
-                                      ),
-                              ),
-                              if (!isHealthItem) ...[
-                                const SizedBox(width: 6),
-                                IconButton(
-                                  tooltip: 'Delete snippet',
-                                  onPressed: onDelete,
-                                  visualDensity: VisualDensity.compact,
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 32,
-                                    height: 32,
-                                  ),
-                                  icon: Icon(
-                                    Icons.close_rounded,
-                                    size: 20,
-                                    color: colors.primary,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                        ],
-                        if (item.text.isNotEmpty)
-                          Text(
-                            item.text,
-                            style: Theme.of(context).textTheme.bodyLarge,
-                          ),
-                        if (item.transport case final transport?) ...[
-                          const SizedBox(height: 8),
-                          _ContextPill(
-                            icon: Icons.directions_outlined,
-                            label: transport.label,
-                          ),
-                        ],
-                        if (emoji != null) ...[
-                          const SizedBox(height: 6),
-                          Text(emoji, style: const TextStyle(fontSize: 24)),
-                        ],
-                        if (item.imageLocations.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            height: 96,
-                            child: ListView.separated(
-                              scrollDirection: Axis.horizontal,
-                              itemCount: item.imageLocations.length,
-                              separatorBuilder: (context, index) =>
-                                  const SizedBox(width: 8),
-                              itemBuilder: (context, index) => ClipRRect(
-                                borderRadius: BorderRadius.circular(14),
-                                child: SizedBox(
-                                  width: 128,
-                                  child: EncryptedMediaImage(
-                                    filePath: item.imageLocations[index],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                        if (item.voiceMemoLocations.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          for (
-                            var index = 0;
-                            index < item.voiceMemoLocations.length;
-                            index++
-                          ) ...[
-                            VoiceMemoPlayer(
-                              audioLocation: item.voiceMemoLocations[index],
-                              memoNumber: index + 1,
-                            ),
-                            if (index != item.voiceMemoLocations.length - 1)
-                              const SizedBox(height: 8),
-                          ],
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              'Here since $label',
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: colors.onSurfaceVariant),
             ),
           ),
         ],
@@ -1323,26 +1037,28 @@ class _SnippetDialogState extends State<_SnippetDialog> {
         if (!didPop) unawaited(_discard());
       },
       child: Dialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        clipBehavior: Clip.antiAlias,
         child: SizedBox(
-          width: 370,
+          width: 430,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(22, 14, 22, 18),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
+                    CircleAvatar(
+                      backgroundColor: colors.primaryContainer,
+                      foregroundColor: colors.onPrimaryContainer,
+                      child: const Icon(Icons.edit_note_rounded),
+                    ),
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        formatClockTime(
-                          _occurredAt,
-                          use24Hour: widget.timeFormat == TimeFormat.hour24,
-                        ),
-                        style: theme.textTheme.headlineSmall?.copyWith(
-                          fontWeight: FontWeight.normal,
-                        ),
+                        widget.item == null ? 'Add note' : 'Edit note',
+                        style: theme.textTheme.headlineSmall,
                       ),
                     ),
                     IconButton(
@@ -1352,19 +1068,55 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                     ),
                   ],
                 ),
-                if (widget.dateKey != formatDateKey(DateTime.now()))
-                  Text(
-                    formatFriendlyDate(DateTime.parse(widget.dateKey)),
-                    style: theme.textTheme.bodyMedium,
+                const SizedBox(height: 14),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(16),
                   ),
-                const SizedBox(height: 12),
-                if (widget.locationLabel.isNotEmpty ||
-                    widget.weatherLabel.isNotEmpty)
-                  _TimelineContext(
-                    locationLabel: widget.locationLabel,
-                    weatherLabel: widget.weatherLabel,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.schedule_rounded,
+                              size: 16,
+                              color: colors.primary,
+                            ),
+                            Text(
+                              formatClockTime(
+                                _occurredAt,
+                                use24Hour:
+                                    widget.timeFormat == TimeFormat.hour24,
+                              ),
+                              style: theme.textTheme.labelLarge,
+                            ),
+                            Text(
+                              formatFriendlyDate(
+                                DateTime.parse(widget.dateKey),
+                              ),
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                        if (widget.locationLabel.isNotEmpty ||
+                            widget.weatherLabel.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          _TimelineContext(
+                            locationLabel: widget.locationLabel,
+                            weatherLabel: widget.weatherLabel,
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                const SizedBox(height: 20),
+                ),
+                const SizedBox(height: 16),
                 TextField(
                   controller: _controller,
                   autofocus: widget.item == null,
@@ -1373,7 +1125,7 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                   textCapitalization: TextCapitalization.sentences,
                   onChanged: (_) => setState(() {}),
                   decoration: InputDecoration(
-                    hintText: 'What happened?',
+                    hintText: 'What do you want to remember?',
                     filled: true,
                     fillColor: colors.surfaceContainerLow,
                     contentPadding: const EdgeInsets.all(16),
@@ -1583,34 +1335,6 @@ class _SnippetDialogState extends State<_SnippetDialog> {
   }
 }
 
-class _ContextPill extends StatelessWidget {
-  const _ContextPill({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 18, color: colors.primary),
-          const SizedBox(width: 6),
-          Text(label, style: Theme.of(context).textTheme.bodyMedium),
-        ],
-      ),
-    );
-  }
-}
-
-// Displays one encrypted diary image with a delete button.
 class _DiaryImage extends StatelessWidget {
   const _DiaryImage({required this.imageLocation, required this.onDelete});
 

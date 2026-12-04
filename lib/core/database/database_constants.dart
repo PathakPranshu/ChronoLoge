@@ -1,7 +1,7 @@
 // Table and column names live here to prevent spelling mistakes in SQL.
 abstract final class DatabaseConstants {
   static const name = 'chronologe.db';
-  static const version = 15;
+  static const version = 16;
 }
 
 abstract final class DiarySettingsKeys {
@@ -21,6 +21,7 @@ abstract final class DiaryEntriesTable {
   static const date = 'date';
   static const title = 'title';
   static const textData = 'text_data';
+  static const richText = 'rich_text';
   static const mood = 'mood';
   static const createdAt = 'created_at';
   static const updatedAt = 'updated_at';

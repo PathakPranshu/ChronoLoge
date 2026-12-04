@@ -1,6 +1,7 @@
 import 'package:geolocator/geolocator.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
+import '../models/journal_document.dart';
 import '../services/neighbourhood.dart';
 import '../utils/display_helpers.dart';
 import 'app_database.dart';
@@ -81,7 +82,7 @@ class DiaryDatabase {
 
   static const _emptySummary =
       '${DiaryEntriesTable.deletedAt} IS NULL AND '
-      '${DiaryEntriesTable.summaryGeneratedAt} IS NULL AND '
+      '${DiaryEntriesTable.summaryGeneratedAt} IS NULL AND ${DiaryEntriesTable.richText} IS NULL AND '
       "${DiaryEntriesTable.title} = '' AND ${DiaryEntriesTable.textData} = ''";
 
   // Reserves a completed day for one worker, with a lease for interrupted runs.
@@ -184,7 +185,15 @@ class DiaryDatabase {
 
     if (rows.isEmpty) return null;
 
-    return _entryFromRow(rows.single, await _getEntryMedia(database, date));
+    final media = await _getEntryMedia(database, date);
+    return {
+      ..._entryFromRow(rows.single, media),
+      'rich_text': mapJournalImages(
+        rows.single[DiaryEntriesTable.richText] as String?,
+        media,
+        forStorage: false,
+      ),
+    };
   }
 
   // Updates the diary text for a date, creating the entry when necessary.
@@ -207,15 +216,30 @@ class DiaryDatabase {
     String date, {
     required String title,
     required String textData,
+    String? richText,
+    String? mood,
+    List<DiaryMediaInput> attachments = const [],
   }) async {
     final database = await _appDatabase.database;
     await database.transaction((transaction) async {
       await _ensureEntry(transaction, date);
+      for (final item in attachments) {
+        await _addSummaryMedia(transaction, date, item.location, item.type);
+      }
+      final stored = richText == null
+          ? null
+          : mapJournalImages(
+              richText,
+              await _getEntryMedia(transaction, date),
+              forStorage: true,
+            );
       await transaction.update(
         DiaryEntriesTable.name,
         {
           DiaryEntriesTable.title: title,
           DiaryEntriesTable.textData: textData,
+          DiaryEntriesTable.richText: stored,
+          DiaryEntriesTable.mood: ?mood,
           DiaryEntriesTable.updatedAt: _timestamp(),
           DiaryEntriesTable.deletedAt: null,
         },
@@ -519,6 +543,8 @@ class DiaryDatabase {
           NULLIF(place.${PlacesTable.nameColumn}, ''),
           ''
         ) AS location_label,
+        COALESCE(location.${LocationSnapshotsTable.latitude}, visit.${VisitsTable.latitude}, place.${PlacesTable.latitude}) AS map_latitude,
+        COALESCE(location.${LocationSnapshotsTable.longitude}, visit.${VisitsTable.longitude}, place.${PlacesTable.longitude}) AS map_longitude,
         CASE WHEN timeline.${DiaryTimelineItemsTable.source} = 'automatic'
           AND COALESCE(place.${PlacesTable.isUserNamed}, 0) = 0
           THEN visit.${VisitsTable.landmarkName}
@@ -612,6 +638,8 @@ class DiaryDatabase {
             'neighbourhood': showsNeighbourhood ? neighbourhood : null,
             'can_load_place_photo': row['can_load_place_photo'] == 1,
             'weather_label': row['weather_label'],
+            'map_latitude': row['map_latitude'],
+            'map_longitude': row['map_longitude'],
             'transport_mode': row['transport_mode'],
             'event_type': row[DiaryTimelineItemsTable.eventType],
             'location_snapshot_id':
@@ -714,6 +742,8 @@ class DiaryDatabase {
         DiaryEntriesTable.name,
         {
           column: value,
+          if (column == DiaryEntriesTable.textData)
+            DiaryEntriesTable.richText: null,
           DiaryEntriesTable.updatedAt: _timestamp(),
           DiaryEntriesTable.deletedAt: null,
         },
@@ -771,8 +801,20 @@ class DiaryDatabase {
     final database = await _appDatabase.database;
     await database.transaction((transaction) async {
       await _ensureEntry(transaction, date);
-      final result = await transaction.rawQuery(
-        '''
+      await _addSummaryMedia(transaction, date, location, mediaType);
+      await _touchEntry(transaction, date);
+    });
+  }
+
+  // Registers a summary attachment in the same transaction as its document.
+  Future<void> _addSummaryMedia(
+    DatabaseExecutor transaction,
+    String date,
+    String location,
+    String mediaType,
+  ) async {
+    final result = await transaction.rawQuery(
+      '''
         SELECT COALESCE(MAX(${DiaryMediaTable.sortOrder}), -1) + 1
           AS next_order
         FROM ${DiaryMediaTable.name}
@@ -780,18 +822,16 @@ class DiaryDatabase {
           AND ${DiaryMediaTable.timelineItemId} IS NULL
           AND ${DiaryMediaTable.mediaType} = ?
         ''',
-        [date, mediaType],
-      );
-      final nextOrder = result.single['next_order'] as int;
-      await transaction.insert(DiaryMediaTable.name, {
-        DiaryMediaTable.entryDate: date,
-        DiaryMediaTable.timelineItemId: null,
-        DiaryMediaTable.mediaLocation: location,
-        DiaryMediaTable.mediaType: mediaType,
-        DiaryMediaTable.sortOrder: nextOrder,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      await _touchEntry(transaction, date);
-    });
+      [date, mediaType],
+    );
+    final nextOrder = result.single['next_order'] as int;
+    await transaction.insert(DiaryMediaTable.name, {
+      DiaryMediaTable.entryDate: date,
+      DiaryMediaTable.timelineItemId: null,
+      DiaryMediaTable.mediaLocation: location,
+      DiaryMediaTable.mediaType: mediaType,
+      DiaryMediaTable.sortOrder: nextOrder,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
   // Deletes one media file of any type from a diary summary.
@@ -871,6 +911,12 @@ class DiaryDatabase {
           EXISTS (
             SELECT 1
             FROM ${DiaryTimelineItemsTable.name} timeline
+            LEFT JOIN ${LocationSnapshotsTable.name} location
+              ON location.id = timeline.${DiaryTimelineItemsTable.locationSnapshotId}
+            LEFT JOIN ${PlacesTable.name} place
+              ON place.id = timeline.${DiaryTimelineItemsTable.placeId}
+            LEFT JOIN ${VisitsTable.name} visit
+              ON visit.id = timeline.${DiaryTimelineItemsTable.visitId}
             WHERE timeline.${DiaryTimelineItemsTable.entryDate} =
                   ${DiaryEntriesTable.name}.${DiaryEntriesTable.date}
               AND (
@@ -879,12 +925,21 @@ class DiaryDatabase {
                 ) > 0 OR
                 INSTR(
                   LOWER(timeline.${DiaryTimelineItemsTable.mood}), LOWER(?)
-                ) > 0
+                ) > 0 OR
+                INSTR(LOWER(location.${LocationSnapshotsTable.locationLabel}), LOWER(?)) > 0 OR
+                INSTR(LOWER(place.${PlacesTable.nameColumn}), LOWER(?)) > 0 OR
+                INSTR(LOWER(visit.${VisitsTable.landmarkName}), LOWER(?)) > 0 OR
+                INSTR(LOWER(COALESCE(
+                  CASE WHEN json_valid(visit.${VisitsTable.neighbourhood})
+                    THEN json_extract(visit.${VisitsTable.neighbourhood}, '\$.name') END,
+                  CASE WHEN json_valid(location.${LocationSnapshotsTable.neighbourhood})
+                    THEN json_extract(location.${LocationSnapshotsTable.neighbourhood}, '\$.name') END
+                )), LOWER(?)) > 0
               )
           )
         )
       ''',
-      whereArgs: List.filled(6, searchText),
+      whereArgs: List.filled(10, searchText),
       orderBy: '${DiaryEntriesTable.date} DESC',
     );
     return _attachMedia(database, rows);

@@ -4,6 +4,7 @@ import 'package:chronologe/core/services/automatic_diary_summary_service.dart';
 import 'package:chronologe/features/entries/viewmodels/diary_entry_view_model.dart';
 import 'package:chronologe/features/entries/views/diary_entry_page.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_quill/flutter_quill.dart' as q;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,6 +18,8 @@ void main() {
               .overrideWith(() => viewModel),
         ],
         child: MaterialApp(
+          localizationsDelegates:
+              q.FlutterQuillLocalizations.localizationsDelegates,
           home: DiaryEntryPage(date: DateTime(2026, 11, 29), embedded: true),
         ),
       ),
@@ -47,7 +50,15 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.text('Museum afternoon'), findsOneWidget);
-    expect(find.text('I visited the museum.'), findsOneWidget);
+    expect(
+      tester
+          .widget<q.QuillEditor>(find.byType(q.QuillEditor))
+          .controller
+          .document
+          .toPlainText()
+          .trim(),
+      'I visited the museum.',
+    );
     expect(viewModel.saves, 0);
     expect(
       tester.widget<TextField>(find.byType(TextField).first).readOnly,
@@ -72,7 +83,6 @@ class _TestDiaryEntryViewModel extends DiaryEntryViewModel {
     mood: '',
     imageLocations: [],
     voiceMemoLocations: [],
-    exists: true,
   );
 
   @override
@@ -82,7 +92,11 @@ class _TestDiaryEntryViewModel extends DiaryEntryViewModel {
   }
 
   @override
-  Future<void> save({required String title, required String text}) async {
+  Future<void> save({
+    required String title,
+    required String text,
+    String? richText,
+  }) async {
     saves++;
   }
 }

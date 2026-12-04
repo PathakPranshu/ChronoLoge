@@ -1,14 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/database/database_constants.dart';
 import '../../../core/services/neighbourhood.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
-import '../../../core/widgets/encrypted_media_image.dart';
-import '../../../core/widgets/neighbourhood_header.dart';
-import '../../../core/widgets/place_photo_button.dart';
-import '../../../core/widgets/voice_memo_player.dart';
+import '../../../core/widgets/day_route_map.dart';
+import '../../../core/widgets/journal_cover.dart';
+import '../../../core/widgets/journal_event_card.dart';
+import '../../today/views/today_page.dart';
 import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
 import '../viewmodels/diary_view_model.dart';
@@ -46,11 +45,15 @@ class DiaryViewPage extends ConsumerWidget {
               icon: const Icon(Icons.delete_outline_rounded),
             ),
           ],
-          bottom: const TabBar(
-            tabs: [
-              Tab(icon: Icon(Icons.timeline_rounded), text: 'Timeline'),
-              Tab(icon: Icon(Icons.notes_rounded), text: 'Summary'),
-            ],
+          bottom: const PreferredSize(
+            preferredSize: Size.fromHeight(60),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: JournalTabs([
+                (Icons.timeline_rounded, 'Timeline'),
+                (Icons.notes_rounded, 'Summary'),
+              ]),
+            ),
           ),
         ),
         body: TabBarView(
@@ -140,13 +143,44 @@ class _DiaryTimeline extends ConsumerWidget {
           child: ListView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-            itemCount: state.timelineItems.length,
-            itemBuilder: (context, index) => _TimelineItemCard(
-              item: state.timelineItems[index],
-              timeFormat: timeFormat,
-              showPhoto: photoIndexes.contains(index),
-              isLast: index == state.timelineItems.length - 1,
-            ),
+            itemCount: state.timelineItems.length + 1,
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Day timeline',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => _SavedDayMap(dateKey: dateKey),
+                          ),
+                        ),
+                        icon: const Icon(Icons.map_outlined),
+                        label: const Text('View map'),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              final item = state.timelineItems[index - 1];
+              return JournalEventCard(
+                key: ValueKey(item.id),
+                item: item,
+                use24Hour: timeFormat == TimeFormat.hour24,
+                showPhoto: photoIndexes.contains(index - 1),
+                isLast: index == state.timelineItems.length,
+                onEdit: item.source.startsWith('health:')
+                    ? null
+                    : () => showTimelineItemEditor(context, ref, item),
+              );
+            },
           ),
         );
       },
@@ -154,185 +188,45 @@ class _DiaryTimeline extends ConsumerWidget {
   }
 }
 
-class _TimelineItemCard extends StatelessWidget {
-  const _TimelineItemCard({
-    required this.item,
-    required this.timeFormat,
-    required this.isLast,
-    required this.showPhoto,
-  });
-
-  final DiaryTimelineItem item;
-  final TimeFormat timeFormat;
-  final bool isLast;
-  final bool showPhoto;
+class _SavedDayMap extends ConsumerWidget {
+  const _SavedDayMap({required this.dateKey});
+  final String dateKey;
 
   @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final emoji = moodEmoji(item.mood);
-    final neighbourhood = item.neighbourhood;
-    final locationLabel = neighbourhood == null ? item.locationLabel : '';
-
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 62,
-            child: Text(
-              formatClockTime(
-                item.occurredAt,
-                use24Hour: timeFormat == TimeFormat.hour24,
-              ),
-              style: Theme.of(context).textTheme.labelLarge,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final day = ref.watch(diaryViewModelProvider(dateKey));
+    final use24Hour =
+        (ref.watch(settingsViewModelProvider).value?.timeFormat ??
+            TimeFormat.hour24) ==
+        TimeFormat.hour24;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Day route')),
+      body: SafeArea(
+        child: day.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (_, _) => Center(
+            child: TextButton(
+              onPressed: () => ref.invalidate(diaryViewModelProvider(dateKey)),
+              child: const Text('Try again'),
             ),
           ),
-          Column(
+          data: (data) => ListView(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
-              Container(
-                width: 12,
-                height: 12,
-                margin: const EdgeInsets.only(top: 4),
-                decoration: BoxDecoration(
-                  color: colors.primary,
-                  shape: BoxShape.circle,
-                ),
+              Text(
+                formatFriendlyDate(DateTime.parse(dateKey)),
+                style: Theme.of(context).textTheme.titleLarge,
               ),
-              if (!isLast)
-                Expanded(child: VerticalDivider(color: colors.outlineVariant)),
+              const SizedBox(height: 14),
+              DayRouteMap(
+                items: data.timelineItems,
+                use24Hour: use24Hour,
+                onOpenMoment: (item) =>
+                    showTimelineItemEditor(context, ref, item),
+              ),
             ],
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 18),
-              child: Card(
-                margin: EdgeInsets.zero,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (neighbourhood != null)
-                        NeighbourhoodHeader(
-                          place: neighbourhood,
-                          showPhoto: showPhoto,
-                          isNearby:
-                              item.eventType ==
-                              DiaryTimelineItemsTable.locationChangeEvent,
-                        ),
-                      if (item.canLoadPlacePhoto &&
-                          (neighbourhood?.photo == null ||
-                              neighbourhood?.level !=
-                                  NeighbourhoodLevel.landmark) &&
-                          item.imageLocations.isEmpty)
-                        PlacePhotoButton(timelineItemId: item.id),
-                      if (locationLabel.isNotEmpty ||
-                          item.weatherLabel.isNotEmpty ||
-                          item.transport != null) ...[
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            if (locationLabel.isNotEmpty)
-                              _ContextPill(
-                                icon: Icons.location_on_outlined,
-                                label: locationLabel,
-                              ),
-                            if (item.weatherLabel.isNotEmpty)
-                              _ContextPill(
-                                icon: Icons.cloud_outlined,
-                                label: item.weatherLabel,
-                              ),
-                            if (item.transport case final transport?)
-                              _ContextPill(
-                                icon: Icons.directions_outlined,
-                                label: transport.label,
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (item.text.isNotEmpty)
-                        Text(
-                          item.text,
-                          style: Theme.of(context).textTheme.bodyLarge,
-                        ),
-                      if (emoji != null) ...[
-                        if (item.text.isNotEmpty) const SizedBox(height: 8),
-                        Text(emoji, style: const TextStyle(fontSize: 24)),
-                      ],
-                      if (item.imageLocations.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          height: 104,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            itemCount: item.imageLocations.length,
-                            separatorBuilder: (context, index) =>
-                                const SizedBox(width: 8),
-                            itemBuilder: (context, index) => ClipRRect(
-                              borderRadius: BorderRadius.circular(14),
-                              child: SizedBox(
-                                width: 140,
-                                child: EncryptedMediaImage(
-                                  filePath: item.imageLocations[index],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (item.voiceMemoLocations.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        for (
-                          var index = 0;
-                          index < item.voiceMemoLocations.length;
-                          index++
-                        ) ...[
-                          VoiceMemoPlayer(
-                            audioLocation: item.voiceMemoLocations[index],
-                            memoNumber: index + 1,
-                          ),
-                          if (index != item.voiceMemoLocations.length - 1)
-                            const SizedBox(height: 8),
-                        ],
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ContextPill extends StatelessWidget {
-  const _ContextPill({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16),
-          const SizedBox(width: 5),
-          Flexible(child: Text(label)),
-        ],
+        ),
       ),
     );
   }

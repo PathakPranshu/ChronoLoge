@@ -38,6 +38,7 @@ dependencies:
   timezone: ^0.10.1
   workmanager: ^0.10.10
   url_launcher: ^6.3.3
+  flutter_quill: ^11.6.0
 
 dev_dependencies:
   flutter_test:
@@ -46,3 +47,14 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/map/natural_earth_land.json
+    - assets/fonts/spectral-OFL.txt
+    - assets/fonts/courierprime-OFL.txt
+  fonts:
+    - family: Spectral
+      fonts:
+        - asset: assets/fonts/Spectral-Regular.ttf
+    - family: CourierPrime
+      fonts:
+        - asset: assets/fonts/CourierPrime-Regular.ttf

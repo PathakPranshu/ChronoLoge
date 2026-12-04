@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/diary_database.dart';
 import '../../../core/widgets/diary_entry_tile.dart';
+import '../../../core/widgets/journal_cover.dart';
 import '../viewmodels/entries_view_model.dart';
 import '../viewmodels/trash_view_model.dart';
 import 'diary_entry_page.dart';
@@ -41,16 +42,11 @@ class EntriesPage extends ConsumerWidget {
                 ],
               ),
               const SizedBox(height: 14),
-              const TabBar(
-                tabs: [
-                  Tab(
-                    icon: Icon(Icons.calendar_month_outlined),
-                    text: 'Calendar',
-                  ),
-                  Tab(icon: Icon(Icons.view_list_outlined), text: 'List'),
-                ],
-              ),
-              const SizedBox(height: 8),
+              const JournalTabs([
+                (Icons.calendar_month_outlined, 'Calendar'),
+                (Icons.view_list_outlined, 'List'),
+              ]),
+              const SizedBox(height: 14),
               Expanded(
                 child: entries.when(
                   loading: () =>
@@ -96,27 +92,29 @@ class _CalendarView extends ConsumerWidget {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.only(bottom: 20),
         children: [
+          JournalCover(
+            caption: 'Diary calendar',
+            title: _monthLabel(month),
+            detail: _monthCount(
+              entries.monthDays.where((day) => day['entry'] != null).length,
+            ),
+            detailIcon: Icons.bookmark_border_rounded,
+          ),
           Row(
             children: [
+              TextButton(
+                onPressed: () => ref
+                    .read(entriesViewModelProvider.notifier)
+                    .showCurrentMonth(),
+                child: const Text('This month'),
+              ),
+              const Spacer(),
               IconButton(
                 tooltip: 'Previous month',
                 onPressed: () => ref
                     .read(entriesViewModelProvider.notifier)
                     .showPreviousMonth(),
                 icon: const Icon(Icons.chevron_left_rounded),
-              ),
-              Expanded(
-                child: GestureDetector(
-                  onTap: () => ref
-                      .read(entriesViewModelProvider.notifier)
-                      .showCurrentMonth(),
-                  child: Text(
-                    _monthLabel(month),
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleLarge
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                ),
               ),
               IconButton(
                 tooltip: 'Next month',
@@ -169,20 +167,35 @@ class _CalendarView extends ConsumerWidget {
               );
             },
           ),
-          if (entries.monthDays.every((day) => day['entry'] == null)) ...[
+          if (entries.monthDays.any((day) => day['entry'] != null)) ...[
             const SizedBox(height: 20),
             Text(
-              'No diary entries this month yet.',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
+              'Latest this month',
+              style: Theme.of(context).textTheme.titleLarge,
             ),
+            const SizedBox(height: 10),
+            for (final entry
+                in entries.monthDays.reversed
+                    .map((day) => day['entry'])
+                    .whereType<DiaryEntryMap>()
+                    .take(3))
+              DiaryEntryTile(
+                entry: entry,
+                onTap: () => _openDiaryEntry(
+                  context,
+                  ref,
+                  DateTime.parse(entry['date'] as String),
+                  hasData: true,
+                ),
+              ),
           ],
         ],
       ),
     );
   }
+
+  String _monthCount(int count) =>
+      count == 1 ? '1 day with entries' : '$count days with entries';
 
   String _monthLabel(DateTime month) {
     const months = [
@@ -234,7 +247,7 @@ class _CalendarDay extends StatelessWidget {
           child: Ink(
             decoration: BoxDecoration(
               color: isToday
-                  ? colors.primaryContainer
+                  ? colors.primary
                   : hasEntry
                   ? colors.surfaceContainerHigh
                   : Colors.transparent,
@@ -247,6 +260,7 @@ class _CalendarDay extends StatelessWidget {
                 Text(
                   '$day',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: isToday ? colors.onPrimary : colors.onSurface,
                     fontWeight: isToday || hasEntry
                         ? FontWeight.w700
                         : FontWeight.w400,
@@ -259,7 +273,7 @@ class _CalendarDay extends StatelessWidget {
                   child: hasEntry
                       ? DecoratedBox(
                           decoration: BoxDecoration(
-                            color: colors.primary,
+                            color: isToday ? colors.onPrimary : colors.primary,
                             shape: BoxShape.circle,
                           ),
                         )

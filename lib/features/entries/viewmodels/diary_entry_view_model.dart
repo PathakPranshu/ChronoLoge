@@ -1,13 +1,12 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:path/path.dart' as path;
-import 'package:path_provider/path_provider.dart';
 
 import '../../../core/constants/media_constants.dart';
 import '../../../core/database/database_providers.dart';
+import '../../../core/database/diary_database.dart';
+import '../../../core/database/database_constants.dart';
 import '../../../core/services/automatic_diary_summary_service.dart';
 import '../../../core/services/media_encryption_provider.dart';
 import '../../../core/services/media_encryption_service.dart';
@@ -27,10 +26,10 @@ class DiaryEntryState {
     required this.dateLabel,
     required this.title,
     required this.text,
+    this.richText,
     required this.mood,
     required this.imageLocations,
     required this.voiceMemoLocations,
-    required this.exists,
     this.isAddingMedia = false,
     this.isSaving = false,
   });
@@ -39,20 +38,20 @@ class DiaryEntryState {
   final String dateLabel;
   final String title;
   final String text;
+  final String? richText;
   final String mood;
   final List<String> imageLocations;
   final List<String> voiceMemoLocations;
-  final bool exists;
   final bool isAddingMedia;
   final bool isSaving;
 
   DiaryEntryState copyWith({
     String? title,
     String? text,
+    String? richText,
     String? mood,
     List<String>? imageLocations,
     List<String>? voiceMemoLocations,
-    bool? exists,
     bool? isAddingMedia,
     bool? isSaving,
   }) {
@@ -61,10 +60,10 @@ class DiaryEntryState {
       dateLabel: dateLabel,
       title: title ?? this.title,
       text: text ?? this.text,
+      richText: richText ?? this.richText,
       mood: mood ?? this.mood,
       imageLocations: imageLocations ?? this.imageLocations,
       voiceMemoLocations: voiceMemoLocations ?? this.voiceMemoLocations,
-      exists: exists ?? this.exists,
       isAddingMedia: isAddingMedia ?? this.isAddingMedia,
       isSaving: isSaving ?? this.isSaving,
     );
@@ -106,11 +105,11 @@ class DiaryEntryViewModel extends AsyncNotifier<DiaryEntryState> {
       dateKey: dateKey,
       dateLabel: formatFriendlyDate(date),
       title: entry?['title'] as String? ?? '',
+      richText: entry?['rich_text'] as String?,
       text: entry?['text_data'] as String? ?? '',
       mood: entry?['mood'] as String? ?? '',
       imageLocations: imageLocations,
       voiceMemoLocations: voiceMemoLocations,
-      exists: entry != null,
     );
   }
 
@@ -128,9 +127,10 @@ class DiaryEntryViewModel extends AsyncNotifier<DiaryEntryState> {
     }
   }
 
-  Future<void> pickImages() async {
+  Future<List<String>> pickImages() async {
     final current = state.requireValue;
-    if (current.isAddingMedia) return;
+    if (current.isAddingMedia) return [];
+    final picked = <String>[];
     state = AsyncData(current.copyWith(isAddingMedia: true));
 
     try {
@@ -141,30 +141,14 @@ class DiaryEntryViewModel extends AsyncNotifier<DiaryEntryState> {
         limit: 10,
         requestFullMetadata: false,
       );
-      if (images.isEmpty) return;
-
-      final documentsDirectory = await getApplicationDocumentsDirectory();
-      final imageDirectory = Directory(
-        path.join(documentsDirectory.path, 'diary_images', dateKey),
-      );
-      await imageDirectory.create(recursive: true);
-      for (var index = 0; index < images.length; index++) {
-        final image = images[index];
-        final extension = path.extension(image.path).toLowerCase();
-        final destination = path.join(
-          imageDirectory.path,
-          '${DateTime.now().microsecondsSinceEpoch}_$index'
-          '${extension.isEmpty ? '.jpg' : extension}',
-        );
-        try {
-          await image.saveTo(destination);
-          await _mediaEncryption.encryptFile(destination);
-          _pendingImages.add(destination);
-        } catch (_) {
-          await deleteFileIfPresent(destination);
-          rethrow;
-        }
+      await for (final destination in _mediaEncryption.storeDiaryImages(
+        dateKey,
+        images,
+      )) {
+        _pendingImages.add(destination);
+        picked.add(destination);
       }
+      return picked;
     } finally {
       final latest = state.requireValue;
       state = AsyncData(
@@ -195,38 +179,49 @@ class DiaryEntryViewModel extends AsyncNotifier<DiaryEntryState> {
     );
   }
 
-  Future<void> save({required String title, required String text}) async {
+  Future<void> save({
+    required String title,
+    required String text,
+    String? richText,
+  }) async {
     final current = state.requireValue;
+    if (current.isSaving || current.isAddingMedia) return;
+    final keepAlive = ref.keepAlive();
     state = AsyncData(current.copyWith(isSaving: true));
     final database = ref.read(diaryDatabaseProvider);
 
     try {
-      await database.changeTitle(dateKey, title.trim());
-      await database.changeText(dateKey, text.trim());
-      await database.changeMood(dateKey, current.mood);
-
-      while (_pendingImages.isNotEmpty) {
-        final image = _pendingImages.first;
-        await database.addImage(dateKey, image);
-        _pendingImages.removeAt(0);
-      }
-      while (_pendingVoiceMemos.isNotEmpty) {
-        final memo = _pendingVoiceMemos.first;
-        await database.addVoiceMemo(dateKey, memo);
-        _pendingVoiceMemos.removeAt(0);
-      }
-
+      await database.changeManualContent(
+        dateKey,
+        title: title.trim(),
+        textData: text,
+        richText: richText,
+        mood: current.mood,
+        attachments: [
+          for (final path in _pendingImages)
+            DiaryMediaInput(location: path, type: DiaryMediaTable.imageType),
+          for (final path in _pendingVoiceMemos)
+            DiaryMediaInput(
+              location: path,
+              type: DiaryMediaTable.voiceMemoType,
+            ),
+        ],
+      );
+      _pendingImages.clear();
+      _pendingVoiceMemos.clear();
       state = AsyncData(
         state.requireValue.copyWith(
           title: title.trim(),
-          text: text.trim(),
-          exists: true,
+          text: text,
+          richText: richText,
           isSaving: false,
         ),
       );
     } catch (_) {
       state = AsyncData(state.requireValue.copyWith(isSaving: false));
       rethrow;
+    } finally {
+      keepAlive.close();
     }
   }
 

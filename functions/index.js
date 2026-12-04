@@ -6,7 +6,7 @@ const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const {
   isUsableFix,
   matchReviewedVenue,
-  searchRadiusMetres,
+  nearbySearchBody,
   venueTypes,
 } = require("./match-reviewed-venue");
 const { isPlaceId, loadPlacePhoto } = require("./place-photo");
@@ -74,26 +74,15 @@ exports.lookupReviewedVenue = onCall({
     throw new HttpsError("resource-exhausted", "Today's venue lookup limit has been reached.");
   }
 
-  let response;
   try {
-    response = await fetch("https://places.googleapis.com/v1/places:searchNearby", {
+    const response = await fetch("https://places.googleapis.com/v1/places:searchNearby", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": placesKey.value(),
         "X-Goog-FieldMask": "places.id,places.location,places.primaryType,places.userRatingCount",
       },
-      body: JSON.stringify({
-        includedPrimaryTypes: venueTypes,
-        rankPreference: "DISTANCE",
-        maxResultCount: 10,
-        locationRestriction: {
-          circle: {
-            center: { latitude: fix.latitude, longitude: fix.longitude },
-            radius: searchRadiusMetres,
-          },
-        },
-      }),
+      body: JSON.stringify(nearbySearchBody(fix, venueTypes)),
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) {

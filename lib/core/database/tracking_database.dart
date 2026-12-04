@@ -139,42 +139,6 @@ class TrackingDatabase {
     return rows.isEmpty ? null : rows.single;
   }
 
-  // Updates a place after the user names, categorizes, confirms, or ignores it.
-  Future<void> updatePlace(
-    int placeId, {
-    String? name,
-    String? category,
-    double? radiusMetres,
-    bool? isUserNamed,
-    bool? isConfirmed,
-    bool? isIgnored,
-  }) async {
-    final values = <String, Object?>{};
-    if (name != null) values[PlacesTable.nameColumn] = name.trim();
-    if (category != null) values[PlacesTable.category] = category;
-    if (radiusMetres != null) {
-      values[PlacesTable.radiusMetres] = radiusMetres;
-    }
-    if (isUserNamed != null) {
-      values[PlacesTable.isUserNamed] = isUserNamed ? 1 : 0;
-    }
-    if (isConfirmed != null) {
-      values[PlacesTable.isConfirmed] = isConfirmed ? 1 : 0;
-    }
-    if (isIgnored != null) {
-      values[PlacesTable.isIgnored] = isIgnored ? 1 : 0;
-    }
-    if (values.isEmpty) return;
-
-    final database = await _appDatabase.database;
-    await database.update(
-      PlacesTable.name,
-      values,
-      where: '${PlacesTable.id} = ?',
-      whereArgs: [placeId],
-    );
-  }
-
   // Starts a visit and atomically updates the matched place's visit history.
   Future<int> addVisit({
     required DateTime arrivedAt,
@@ -453,17 +417,6 @@ class TrackingDatabase {
     });
   }
 
-  // Returns recent weather snapshots for cache and change detection.
-  Future<List<TrackingRow>> getWeatherSnapshotsSince(DateTime cutoff) async {
-    final database = await _appDatabase.database;
-    return database.query(
-      WeatherSnapshotsTable.name,
-      where: '${WeatherSnapshotsTable.observedAt} >= ?',
-      whereArgs: [cutoff.toUtc().toIso8601String()],
-      orderBy: '${WeatherSnapshotsTable.observedAt} DESC',
-    );
-  }
-
   // Returns the newest stored weather snapshot, or null when none exists.
   Future<TrackingRow?> getLatestWeatherSnapshot() async {
     final database = await _appDatabase.database;
@@ -490,17 +443,6 @@ class TrackingDatabase {
       MemoryPromptsTable.createdAt: createdAt.toUtc().toIso8601String(),
       MemoryPromptsTable.status: 'pending',
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
-  }
-
-  // Returns prompts that are ready for the notification layer to display.
-  Future<List<TrackingRow>> getPendingMemoryPrompts() async {
-    final database = await _appDatabase.database;
-    return database.query(
-      MemoryPromptsTable.name,
-      where: '${MemoryPromptsTable.status} = ?',
-      whereArgs: ['pending'],
-      orderBy: '${MemoryPromptsTable.createdAt} ASC',
-    );
   }
 
   // Records whether a memory prompt was shown, accepted, dismissed, or expired.

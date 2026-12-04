@@ -2,9 +2,12 @@ import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_quill/flutter_quill.dart'
+    show FlutterQuillLocalizations;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/themes/theme.dart';
+import 'core/services/device_fonts.dart';
 import 'core/services/diagnostic_log_service.dart';
 import 'core/services/hourly_background_worker.dart';
 import 'features/authentication/views/authentication_gate.dart';
@@ -55,17 +58,22 @@ class MainApp extends ConsumerWidget {
         final value = settings.value ?? const AppSettings();
         return (
           isDarkMode: value.isDarkMode,
+          fontFamily: value.fontFamily,
           accentColorValue: value.accentColorValue,
         );
       }),
     );
     final accentColor = Color(themeSettings.accentColorValue);
 
+    final family = ref
+        .watch(effectiveFontProvider(themeSettings.fontFamily))
+        .value;
     return MaterialApp(
+      localizationsDelegates: FlutterQuillLocalizations.localizationsDelegates,
       title: 'ChronoLoge',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.light(accentColor),
-      darkTheme: AppTheme.dark(accentColor),
+      theme: AppTheme.light(accentColor, fontFamily: family),
+      darkTheme: AppTheme.dark(accentColor, fontFamily: family),
       themeMode: themeSettings.isDarkMode ? ThemeMode.dark : ThemeMode.light,
       themeAnimationDuration: Duration.zero,
       home: const AuthenticationGate(),

@@ -17,6 +17,7 @@ final settingsViewModelProvider =
 
 /// Loads settings from SQLite and updates one setting at a time.
 class SettingsViewModel extends AsyncNotifier<AppSettings> {
+  static const _fontKey = 'app_font_family';
   static const _themeKey = 'theme_mode';
   static const _accentKey = 'accent_color';
   static const _backupsKey = 'backups_enabled';
@@ -52,6 +53,7 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
       database.getSetting(DiarySettingsKeys.reviewedVenuePrompts),
       database.getSetting(DiarySettingsKeys.landmarkRecognition),
       database.getSetting(DiarySettingsKeys.tripMotionStart),
+      database.getSetting(_fontKey),
       if (userId != null)
         database.getSetting(DiarySettingsKeys.automaticSummaryStart(userId)),
     ]);
@@ -80,8 +82,9 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
       newPlacePromptsEnabled: values[13] == 'true',
       landmarkRecognitionEnabled: values[14] == 'true',
       tripMotionEnabled: DateTime.tryParse(values[15] ?? '') != null,
+      fontFamily: values[16] ?? '',
       automaticSummariesEnabled:
-          userId != null && (values[16]?.isNotEmpty ?? false),
+          userId != null && (values[17]?.isNotEmpty ?? false),
     );
   }
 
@@ -136,6 +139,13 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
     } catch (_) {
       state = AsyncData(current);
       rethrow;
+    }
+  }
+
+  Future<void> setFontFamily(String family) async {
+    await _writeSetting(_fontKey, family);
+    if (ref.mounted) {
+      state = AsyncData(state.requireValue.copyWith(fontFamily: family));
     }
   }
 

@@ -19,6 +19,20 @@ function isUsableFix({ latitude, longitude, accuracyMetres }) {
     accuracyMetres > 0 && accuracyMetres <= maxAccuracyMetres;
 }
 
+function nearbySearchBody(fix, includedPrimaryTypes) {
+  return {
+    includedPrimaryTypes,
+    rankPreference: "DISTANCE",
+    maxResultCount: 10,
+    locationRestriction: {
+      circle: {
+        center: { latitude: fix.latitude, longitude: fix.longitude },
+        radius: searchRadiusMetres,
+      },
+    },
+  };
+}
+
 function distanceMetres(from, to) {
   const radians = Math.PI / 180;
   const latitude = (to.latitude - from.latitude) * radians;
@@ -65,6 +79,6 @@ module.exports = {
   landmarkTypes,
   matchReviewedVenue,
   nearestVenues,
-  searchRadiusMetres,
+  nearbySearchBody,
   venueTypes,
 };

@@ -135,6 +135,7 @@ class AppDatabase {
         ${DiaryEntriesTable.date} TEXT PRIMARY KEY,
         ${DiaryEntriesTable.title} TEXT NOT NULL DEFAULT '',
         ${DiaryEntriesTable.textData} TEXT NOT NULL DEFAULT '',
+        ${DiaryEntriesTable.richText} TEXT,
         ${DiaryEntriesTable.mood} TEXT NOT NULL DEFAULT '',
         ${DiaryEntriesTable.createdAt} TEXT NOT NULL,
         ${DiaryEntriesTable.updatedAt} TEXT NOT NULL,
@@ -190,6 +191,11 @@ class AppDatabase {
     if (oldVersion < 14) {
       await _addMissingTextColumns(database, LocationSnapshotsTable.name, [
         LocationSnapshotsTable.neighbourhood,
+      ]);
+    }
+    if (oldVersion < 16) {
+      await _addMissingTextColumns(database, DiaryEntriesTable.name, [
+        DiaryEntriesTable.richText,
       ]);
     }
     if (oldVersion < 15) {
