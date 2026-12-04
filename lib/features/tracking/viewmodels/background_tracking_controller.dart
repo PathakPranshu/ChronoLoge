@@ -96,13 +96,22 @@ class BackgroundTrackingController
     if (enabled) {
       state = const AsyncData(BackgroundTrackingStatus.starting);
     }
-    state = AsyncData(await _setServiceEnabled(enabled, summaries: summaries));
+    // The user just switched tracking on, so a permission prompt is expected.
+    state = AsyncData(
+      await _setServiceEnabled(
+        enabled,
+        summaries: summaries,
+        requestPermission: true,
+      ),
+    );
   }
 
-  // Starts or stops the shared location service.
+  // Starts or stops the shared location service. Only user actions may show
+  // permission prompts; automatic starts just report what is missing.
   Future<BackgroundTrackingStatus> _setServiceEnabled(
     bool enabled, {
     required bool summaries,
+    bool requestPermission = false,
   }) async {
     await DiagnosticLogService.record(
       'controller',
@@ -123,7 +132,7 @@ class BackgroundTrackingController
     } else {
       await cancelHourlyBackgroundWorker();
     }
-    if (enabled) return service.start();
+    if (enabled) return service.start(requestPermission: requestPermission);
     await service.stop();
     return BackgroundTrackingStatus.disabled;
   }
@@ -132,7 +141,9 @@ class BackgroundTrackingController
   Future<void> retry() async {
     state = const AsyncLoading();
     state = await AsyncValue.guard(
-      ref.read(backgroundLocationServiceProvider).start,
+      () => ref
+          .read(backgroundLocationServiceProvider)
+          .start(requestPermission: true),
     );
   }
 

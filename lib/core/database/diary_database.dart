@@ -18,6 +18,16 @@ typedef PlacePhotoLocation = ({
 
 typedef DiaryEntryMap = Map<String, Object?>;
 
+typedef LatestWeatherBubble = ({
+  int id,
+  String text,
+  int? visitId,
+  double? latitude,
+  double? longitude,
+  double? temperatureCelsius,
+  int? weatherCode,
+});
+
 class TimelineLocation {
   const TimelineLocation({
     required this.recordedAt,
@@ -292,6 +302,77 @@ class DiaryDatabase {
       );
       await _touchEntry(transaction, date);
       return id;
+    });
+  }
+
+  // Returns the day's newest timeline item only when it is an automatic
+  // weather update, so a later reading at the same place can extend it.
+  Future<LatestWeatherBubble?> latestWeatherBubble(String date) async {
+    final database = await _appDatabase.database;
+    final rows = await database.rawQuery(
+      '''
+      SELECT timeline.${DiaryTimelineItemsTable.id},
+        timeline.${DiaryTimelineItemsTable.textData},
+        timeline.${DiaryTimelineItemsTable.eventType},
+        timeline.${DiaryTimelineItemsTable.source},
+        timeline.${DiaryTimelineItemsTable.visitId},
+        location.${LocationSnapshotsTable.latitude},
+        location.${LocationSnapshotsTable.longitude},
+        weather.${WeatherSnapshotsTable.temperatureCelsius},
+        weather.${WeatherSnapshotsTable.weatherCode}
+      FROM ${DiaryTimelineItemsTable.name} timeline
+      LEFT JOIN ${LocationSnapshotsTable.name} location
+        ON location.${LocationSnapshotsTable.id} = timeline.${DiaryTimelineItemsTable.locationSnapshotId}
+      LEFT JOIN ${WeatherSnapshotsTable.name} weather
+        ON weather.${WeatherSnapshotsTable.id} = timeline.${DiaryTimelineItemsTable.weatherSnapshotId}
+      WHERE timeline.${DiaryTimelineItemsTable.entryDate} = ?
+      ORDER BY timeline.${DiaryTimelineItemsTable.occurredAt} DESC,
+        timeline.${DiaryTimelineItemsTable.id} DESC
+      LIMIT 1
+      ''',
+      [date],
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    if (row[DiaryTimelineItemsTable.source] != 'automatic' ||
+        row[DiaryTimelineItemsTable.eventType] != 'weather') {
+      return null;
+    }
+    return (
+      id: row[DiaryTimelineItemsTable.id]! as int,
+      text: row[DiaryTimelineItemsTable.textData] as String? ?? '',
+      visitId: row[DiaryTimelineItemsTable.visitId] as int?,
+      latitude: (row[LocationSnapshotsTable.latitude] as num?)?.toDouble(),
+      longitude: (row[LocationSnapshotsTable.longitude] as num?)?.toDouble(),
+      temperatureCelsius:
+          (row[WeatherSnapshotsTable.temperatureCelsius] as num?)?.toDouble(),
+      weatherCode: (row[WeatherSnapshotsTable.weatherCode] as num?)?.round(),
+    );
+  }
+
+  // Points an existing weather bubble at a newer reading and updates its text.
+  Future<bool> extendWeatherBubble(
+    int id, {
+    required String date,
+    required String textData,
+    required int weatherSnapshotId,
+  }) async {
+    final database = await _appDatabase.database;
+    return database.transaction((transaction) async {
+      final updated = await transaction.update(
+        DiaryTimelineItemsTable.name,
+        {
+          DiaryTimelineItemsTable.textData: textData,
+          DiaryTimelineItemsTable.weatherSnapshotId: weatherSnapshotId,
+        },
+        where:
+            '${DiaryTimelineItemsTable.id} = ? AND '
+            '${DiaryTimelineItemsTable.entryDate} = ?',
+        whereArgs: [id, date],
+      );
+      if (updated == 0) return false;
+      await _touchEntry(transaction, date);
+      return true;
     });
   }
 

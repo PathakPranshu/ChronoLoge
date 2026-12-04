@@ -115,15 +115,33 @@ class BackgroundLocationService {
 
   // Starts continuous location updates after checking services and permission.
   //
-  // Callers that arrive while a start is in progress share its result. Android
-  // allows only one permission request at a time, and the permission dialog
-  // itself triggers an app resume that calls start() again; a second request
-  // would be cancelled and reported as denied.
-  Future<BackgroundTrackingStatus> start() {
-    return _starting ??= _start().whenComplete(() => _starting = null);
+  // Only user actions pass [requestPermission]. A permission prompt pauses and
+  // resumes the app, and the resume handler calls start() again, so prompting
+  // from automatic starts loops forever when the user hasn't chosen "Allow all
+  // the time" (Android 11+ closes that prompt instantly).
+  //
+  // Callers that arrive while a start is in progress share its result, because
+  // Android cancels a second concurrent permission request and reports it as
+  // denied.
+  Future<BackgroundTrackingStatus> start({
+    bool requestPermission = false,
+  }) async {
+    final pending = _starting;
+    if (pending != null) {
+      final status = await pending;
+      if (!requestPermission || !_isPermissionProblem(status)) return status;
+    }
+    return _starting ??= _start(requestPermission: requestPermission)
+        .whenComplete(() => _starting = null);
   }
 
-  Future<BackgroundTrackingStatus> _start() async {
+  static bool _isPermissionProblem(BackgroundTrackingStatus status) =>
+      status == BackgroundTrackingStatus.permissionDenied ||
+      status == BackgroundTrackingStatus.backgroundPermissionNeeded;
+
+  Future<BackgroundTrackingStatus> _start({
+    required bool requestPermission,
+  }) async {
     await DiagnosticLogService.record(
       'tracking',
       'Foreground tracker start requested',
@@ -156,7 +174,7 @@ class BackgroundLocationService {
         'tracking',
         'Initial location permission=$permission',
       );
-      if (permission == LocationPermission.denied) {
+      if (requestPermission && permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
         await DiagnosticLogService.record(
           'tracking',
@@ -169,7 +187,7 @@ class BackgroundLocationService {
       if (permission == LocationPermission.deniedForever) {
         return _emit(BackgroundTrackingStatus.permissionDeniedForever);
       }
-      if (permission == LocationPermission.whileInUse) {
+      if (requestPermission && permission == LocationPermission.whileInUse) {
         permission = await Geolocator.requestPermission();
       }
       if (permission != LocationPermission.always) {
@@ -1453,6 +1471,24 @@ class BackgroundLocationService {
                   _departureRadiusMetres
           ? activeVisit
           : null;
+      final weatherChanged =
+          (temperatureChanged || conditionChanged) &&
+          oldTemperature != null &&
+          oldWeatherCode != null;
+      if (!needsDailyBaseline &&
+          weatherChanged &&
+          await _foldIntoWeatherBubble(
+            dateKey,
+            point,
+            visitId: visit?[VisitsTable.id] as int?,
+            weatherSnapshotId: weatherId,
+            temperatureCelsius: weather.temperature,
+            weatherCode: weather.weatherCode,
+          )) {
+        onTimelineChanged?.call();
+        return true;
+      }
+
       final placeId = visit?[VisitsTable.placeId] as int?;
       final place = placeId == null
           ? null
@@ -1467,10 +1503,6 @@ class BackgroundLocationService {
         longitude: point.longitude,
         locationLabel: locationLabel,
       );
-      final weatherChanged =
-          (temperatureChanged || conditionChanged) &&
-          oldTemperature != null &&
-          oldWeatherCode != null;
       final eventType = needsDailyBaseline
           ? _dailyBaselineEvent
           : weatherChanged
@@ -1514,6 +1546,72 @@ class BackgroundLocationService {
       _scheduleNextWeatherCheck();
       return false;
     }
+  }
+
+  // When the user hasn't moved and the day's newest bubble is a weather update,
+  // adds this reading to that bubble instead of inserting another one, e.g.
+  // "Weather changed from 10°C to 9°C, then 8°C, 7°C". Returns true when no
+  // new bubble is needed, including when the reading repeats the bubble's
+  // current weather (a duplicate from another tracker run).
+  Future<bool> _foldIntoWeatherBubble(
+    String dateKey,
+    _LocationPoint point, {
+    required int? visitId,
+    required int weatherSnapshotId,
+    required double temperatureCelsius,
+    required int weatherCode,
+  }) async {
+    final bubble = await _diaryDatabase.latestWeatherBubble(dateKey);
+    if (bubble == null) return false;
+    final bubbleLatitude = bubble.latitude;
+    final bubbleLongitude = bubble.longitude;
+    final samePlace = visitId != null && bubble.visitId != null
+        ? visitId == bubble.visitId
+        : bubbleLatitude != null &&
+              bubbleLongitude != null &&
+              Geolocator.distanceBetween(
+                    bubbleLatitude,
+                    bubbleLongitude,
+                    point.latitude,
+                    point.longitude,
+                  ) <=
+                  _departureRadiusMetres;
+    if (!samePlace) return false;
+
+    final newTemperature = temperatureCelsius.round();
+    final newCondition = OpenMeteoWeatherService.weatherLabel(weatherCode);
+    final oldTemperature = bubble.temperatureCelsius?.round();
+    final oldCode = bubble.weatherCode;
+    final oldCondition = oldCode == null
+        ? null
+        : OpenMeteoWeatherService.weatherLabel(oldCode);
+    if (oldTemperature == newTemperature && oldCondition == newCondition) {
+      await DiagnosticLogService.record(
+        'weather',
+        'Reading matches the current weather bubble; nothing added',
+      );
+      return true;
+    }
+
+    final step = oldTemperature != newTemperature
+        ? '$newTemperature°C'
+        : newCondition;
+    final text = bubble.text.contains(', then ')
+        ? '${bubble.text}, $step'
+        : '${bubble.text}, then $step';
+    final extended = await _diaryDatabase.extendWeatherBubble(
+      bubble.id,
+      date: dateKey,
+      textData: text,
+      weatherSnapshotId: weatherSnapshotId,
+    );
+    if (extended) {
+      await DiagnosticLogService.record(
+        'database',
+        'Weather change added to existing bubble; date=$dateKey',
+      );
+    }
+    return extended;
   }
 
   // Builds a short sentence from the previous and current weather readings.
