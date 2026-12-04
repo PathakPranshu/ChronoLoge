@@ -193,33 +193,41 @@ class AppDatabase {
         LocationSnapshotsTable.neighbourhood,
       ]);
     }
+    if (oldVersion < 15) {
+      await _addMissingColumns(database, LocationSnapshotsTable.name, {
+        LocationSnapshotsTable.accuracyMetres: 'REAL',
+        LocationSnapshotsTable.googlePlaceId: 'TEXT',
+      });
+    }
     if (oldVersion < 16) {
       await _addMissingTextColumns(database, DiaryEntriesTable.name, [
         DiaryEntriesTable.richText,
       ]);
     }
-    if (oldVersion < 15) {
-      await database.execute('''
-        ALTER TABLE ${LocationSnapshotsTable.name}
-        ADD COLUMN ${LocationSnapshotsTable.accuracyMetres} REAL
-      ''');
-      await _addMissingTextColumns(database, LocationSnapshotsTable.name, [
-        LocationSnapshotsTable.googlePlaceId,
-      ]);
-    }
   }
 
-  // Some earlier builds already have these columns at a lower schema version.
   Future<void> _addMissingTextColumns(
     Database database,
     String table,
     List<String> columns,
+  ) => _addMissingColumns(database, table, {
+    for (final column in columns) column: 'TEXT',
+  });
+
+  // Some earlier builds already have these columns at a lower schema version,
+  // so every migration checks before adding a column.
+  Future<void> _addMissingColumns(
+    Database database,
+    String table,
+    Map<String, String> columnTypes,
   ) async {
     final existing = await database.rawQuery('PRAGMA table_info($table)');
     final names = existing.map((column) => column['name']).toSet();
-    for (final column in columns) {
-      if (!names.contains(column)) {
-        await database.execute('ALTER TABLE $table ADD COLUMN $column TEXT');
+    for (final entry in columnTypes.entries) {
+      if (!names.contains(entry.key)) {
+        await database.execute(
+          'ALTER TABLE $table ADD COLUMN ${entry.key} ${entry.value}',
+        );
       }
     }
   }

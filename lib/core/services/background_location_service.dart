@@ -92,6 +92,7 @@ class BackgroundLocationService {
   Timer? _candidateTimer;
   Timer? _weatherTimer;
   Future<void> _processing = Future.value();
+  Future<BackgroundTrackingStatus>? _starting;
   TrackingRow? _activeVisit;
   TrackingRow? _activeTrip;
   TrackingRow? _lastWeather;
@@ -113,7 +114,16 @@ class BackgroundLocationService {
   void Function()? onTimelineChanged;
 
   // Starts continuous location updates after checking services and permission.
-  Future<BackgroundTrackingStatus> start() async {
+  //
+  // Callers that arrive while a start is in progress share its result. Android
+  // allows only one permission request at a time, and the permission dialog
+  // itself triggers an app resume that calls start() again; a second request
+  // would be cancelled and reported as denied.
+  Future<BackgroundTrackingStatus> start() {
+    return _starting ??= _start().whenComplete(() => _starting = null);
+  }
+
+  Future<BackgroundTrackingStatus> _start() async {
     await DiagnosticLogService.record(
       'tracking',
       'Foreground tracker start requested',
