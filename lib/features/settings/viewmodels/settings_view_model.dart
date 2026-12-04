@@ -160,10 +160,16 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
     }
   }
 
+  // Flips the switch right away and puts it back if the save fails.
   Future<void> setBackupsEnabled(bool enabled) async {
     final current = state.requireValue;
-    await _writeSetting(_backupsKey, enabled.toString());
     state = AsyncData(current.copyWith(backupsEnabled: enabled));
+    try {
+      await _writeSetting(_backupsKey, enabled.toString());
+    } catch (_) {
+      state = AsyncData(current);
+      rethrow;
+    }
   }
 
   Future<void> setTemperatureUnit(TemperatureUnit unit) async {

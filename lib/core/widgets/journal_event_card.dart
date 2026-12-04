@@ -8,6 +8,7 @@ import 'encrypted_media_image.dart';
 import 'neighbourhood_header.dart';
 import 'place_photo_button.dart';
 import 'voice_memo_player.dart';
+import '../themes/app_tokens.dart';
 
 ({String label, IconData icon}) eventAppearance(
   TimelineItem item,
@@ -96,11 +97,16 @@ class JournalEventCard extends StatelessWidget {
       accent: accent,
       isLast: isLast,
       child: Card(
-        margin: const EdgeInsets.only(bottom: 12),
+        margin: const EdgeInsets.only(bottom: AppSpacing.md),
         child: InkWell(
           onTap: onEdit,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(15, 10, 12, 14),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.md,
+              AppSpacing.md,
+              AppSpacing.lg,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -137,7 +143,15 @@ class JournalEventCard extends StatelessWidget {
                       ),
                   ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: AppSpacing.xs),
+                // Without a Wikimedia photo on this card, Google Maps' photo
+                // of the place loads at the top in the same spot.
+                if (item.showsPlacePhoto &&
+                    !(showPhoto && place?.photo != null))
+                  PlacePhoto(
+                    timelineItemId: item.id,
+                    placeName: place?.name ?? item.locationLabel,
+                  ),
                 if (place != null)
                   NeighbourhoodHeader(
                     place: place,
@@ -146,7 +160,7 @@ class JournalEventCard extends StatelessWidget {
                   )
                 else if (name.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 5),
+                    padding: const EdgeInsets.only(bottom: AppSpacing.xs),
                     child: Text(
                       name,
                       style: theme.textTheme.titleMedium?.copyWith(
@@ -163,7 +177,7 @@ class JournalEventCard extends StatelessWidget {
                     item.transport != null ||
                     showMood)
                   Padding(
-                    padding: const EdgeInsets.only(top: 9),
+                    padding: const EdgeInsets.only(top: AppSpacing.sm),
                     child: Wrap(
                       spacing: 12,
                       runSpacing: 5,
@@ -188,12 +202,10 @@ class JournalEventCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                if (item.showsPlacePhoto)
-                  PlacePhotoButton(timelineItemId: item.id),
                 if (!additions) _MediaAttachments(item: item),
                 if (updates.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(top: 8),
+                    padding: const EdgeInsets.only(top: AppSpacing.sm),
                     child: Column(
                       children: [
                         for (final update in updates)
@@ -264,12 +276,17 @@ class StayCard extends StatelessWidget {
       accent: withAdditions.isEmpty ? muted : colors.primary,
       isLast: isLast,
       child: Card(
-        margin: const EdgeInsets.only(bottom: 12),
+        margin: const EdgeInsets.only(bottom: AppSpacing.md),
         // Tapping the card adds to the latest update; each row edits its own.
         child: InkWell(
           onTap: edit == null ? null : () => edit(items.last),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(15, 10, 12, 10),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.md,
+              AppSpacing.md,
+              AppSpacing.md,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -306,12 +323,12 @@ class StayCard extends StatelessWidget {
                       ),
                   ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: AppSpacing.xs),
                 if (place != null)
                   NeighbourhoodHeader(place: place, showPhoto: showPhoto)
                 else if (name.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 5),
+                    padding: const EdgeInsets.only(bottom: AppSpacing.xs),
                     child: Text(
                       name,
                       style: theme.textTheme.titleMedium?.copyWith(
@@ -369,7 +386,7 @@ class _AdditionsList extends StatelessWidget {
             onTap: edit == null ? null : () => edit(item),
             borderRadius: BorderRadius.circular(8),
             child: Padding(
-              padding: EdgeInsets.only(top: index == 0 ? 0 : 12),
+              padding: EdgeInsets.only(top: index == 0 ? 0 : AppSpacing.md),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -381,7 +398,7 @@ class _AdditionsList extends StatelessWidget {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: AppSpacing.xxs),
                   ],
                   _UserAdditions(item: item),
                 ],
@@ -400,7 +417,7 @@ class _AdditionsDivider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(top: 10, bottom: 8),
+      padding: const EdgeInsets.only(top: AppSpacing.md, bottom: AppSpacing.sm),
       child: Divider(
         height: 1,
         thickness: 1,
@@ -430,7 +447,9 @@ class _UserAdditions extends StatelessWidget {
           ),
         if (emoji != null)
           Padding(
-            padding: EdgeInsets.only(top: item.userNote.isEmpty ? 0 : 6),
+            padding: EdgeInsets.only(
+              top: item.userNote.isEmpty ? 0 : AppSpacing.sm,
+            ),
             child: Text(
               '$emoji ${item.mood}',
               style: theme.textTheme.labelMedium,
@@ -455,13 +474,14 @@ class _MediaAttachments extends StatelessWidget {
       children: [
         if (item.imageLocations.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.only(top: AppSpacing.md),
             child: SizedBox(
               height: 128,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: item.imageLocations.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 7),
+                separatorBuilder: (_, _) =>
+                    const SizedBox(width: AppSpacing.sm),
                 itemBuilder: (_, i) => ClipRRect(
                   borderRadius: BorderRadius.circular(12),
                   child: SizedBox(
@@ -476,7 +496,7 @@ class _MediaAttachments extends StatelessWidget {
           ),
         for (final (index, path) in item.voiceMemoLocations.indexed)
           Padding(
-            padding: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.only(top: AppSpacing.sm),
             child: VoiceMemoPlayer(audioLocation: path, memoNumber: index + 1),
           ),
       ],
@@ -510,7 +530,7 @@ class _StayUpdateRow extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 5),
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
         child: Row(
           children: [
             SizedBox(
@@ -524,7 +544,7 @@ class _StayUpdateRow extends StatelessWidget {
               ),
             ),
             Icon(event.icon, size: 15, color: muted),
-            const SizedBox(width: 8),
+            const SizedBox(width: AppSpacing.sm),
             Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
           ],
         ),
@@ -579,7 +599,7 @@ class _TimelineRail extends StatelessWidget {
               ),
               child: Icon(icon, size: 17, color: accent),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: AppSpacing.md),
             Expanded(child: child),
           ],
         ),
@@ -600,7 +620,7 @@ class _Detail extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
-        const SizedBox(width: 5),
+        const SizedBox(width: AppSpacing.xs),
         Flexible(
           child: Text(
             label,

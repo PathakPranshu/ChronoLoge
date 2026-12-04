@@ -318,6 +318,13 @@ class CloudBackupService {
 
   FirebaseAuth get _auth => _firebaseAuth;
 
+  /// Removes every cloud backup of the signed-in user, e.g. before the
+  /// account is deleted.
+  Future<void> deleteAllBackups() async {
+    final user = _requireUser();
+    await _deleteTree(_backupRoot(user.uid));
+  }
+
   User _requireUser() {
     final user = _auth.currentUser;
     if (user == null) throw StateError('Sign in before using cloud backup.');

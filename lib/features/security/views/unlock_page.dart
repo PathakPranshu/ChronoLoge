@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app_lock_providers.dart';
 import 'pin_widgets.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Unlocks the signed-in user's diary with their PIN or device biometrics.
 class UnlockPage extends ConsumerStatefulWidget {
@@ -106,7 +107,12 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 36, 24, 24),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.xxl,
+              36,
+              AppSpacing.xxl,
+              AppSpacing.xxl,
+            ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Column(
@@ -116,7 +122,7 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
                     size: 58,
                     color: theme.colorScheme.primary,
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: AppSpacing.xl),
                   Text(
                     firstName == null || firstName.isEmpty
                         ? 'Unlock ChronoLoge'
@@ -124,14 +130,14 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
                     textAlign: TextAlign.center,
                     style: theme.textTheme.headlineSmall,
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppSpacing.sm),
                   Text(
                     'Enter your four-digit PIN',
                     style: theme.textTheme.bodyLarge?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
-                  const SizedBox(height: 30),
+                  const SizedBox(height: AppSpacing.xxxl),
                   PinDots(filled: _input.length, hasError: _error != null),
                   SizedBox(
                     height: 48,
@@ -152,7 +158,7 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
                     onBackspace: _removeDigit,
                     onBiometric: _biometricsEnabled ? _useBiometrics : null,
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: AppSpacing.xxl),
                   TextButton(
                     onPressed: widget.onSignOut,
                     child: const Text('Sign out and reset app lock'),

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app_lock_providers.dart';
 import 'pin_setup_page.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Settings controls for changing the PIN, biometrics, and locking immediately.
 class AppLockSettingsCard extends ConsumerStatefulWidget {
@@ -80,47 +81,51 @@ class _AppLockSettingsCardState extends ConsumerState<AppLockSettingsCard> {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: FutureBuilder<_AppLockStatus>(
-        future: _status,
-        builder: (context, snapshot) {
-          if (!snapshot.hasData) {
-            return const Padding(
-              padding: EdgeInsets.all(24),
+    // Each setting gets its own card, like the other settings pages.
+    return FutureBuilder<_AppLockStatus>(
+      future: _status,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) {
+          return const Card(
+            child: Padding(
+              padding: EdgeInsets.all(AppSpacing.xxl),
               child: Center(child: CircularProgressIndicator()),
-            );
-          }
-          final status = snapshot.requireData;
-          return Column(
-            children: [
-              ListTile(
+            ),
+          );
+        }
+        final status = snapshot.requireData;
+        return Column(
+          children: [
+            Card(
+              child: ListTile(
                 leading: const Icon(Icons.password_rounded),
                 title: const Text('Change PIN'),
                 subtitle: const Text('Replace your four-digit app-lock PIN'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _changePin,
               ),
-              if (status.biometricsSupported) ...[
-                const Divider(height: 1),
-                SwitchListTile(
+            ),
+            if (status.biometricsSupported)
+              Card(
+                child: SwitchListTile(
                   secondary: const Icon(Icons.fingerprint_rounded),
                   title: const Text('Biometric unlock'),
                   subtitle: const Text('Use fingerprint or Face ID'),
                   value: status.biometricsEnabled,
                   onChanged: _updatingBiometrics ? null : _setBiometrics,
                 ),
-              ],
-              const Divider(height: 1),
-              ListTile(
+              ),
+            Card(
+              child: ListTile(
                 leading: const Icon(Icons.lock_rounded),
                 title: const Text('Lock now'),
                 subtitle: const Text('Require your PIN or biometrics again'),
                 onTap: _lockNow,
               ),
-            ],
-          );
-        },
-      ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

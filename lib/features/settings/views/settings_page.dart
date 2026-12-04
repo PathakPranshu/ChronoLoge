@@ -5,6 +5,8 @@ import 'package:share_plus/share_plus.dart';
 import '../../../core/services/background_location_service.dart';
 import '../../../core/services/android_background_health_service.dart';
 import '../../../core/services/diagnostic_log_service.dart';
+import '../../../core/themes/app_tokens.dart';
+import '../../../core/widgets/app_layout.dart';
 import '../../authentication/viewmodels/authentication_view_model.dart';
 import '../../authentication/views/authentication_page.dart';
 import '../../entries/viewmodels/trash_view_model.dart';
@@ -26,49 +28,26 @@ class SettingsPage extends ConsumerStatefulWidget {
   ConsumerState<SettingsPage> createState() => _SettingsPageState();
 }
 
-enum _SettingsSection {
-  security,
-  personalization,
-  automaticDiary,
-  notifications,
-  integrations,
-  news,
-  backups,
-  storage,
-  diagnostics,
-}
+const _accentColors = [
+  0xffa2391a,
+  0xffe05d38,
+  0xffef8f00,
+  0xffd2a900,
+  0xff557a36,
+  0xff008c72,
+  0xff008a9a,
+  0xff3567b7,
+  0xff6558c5,
+  0xff76548f,
+  0xffb23a73,
+  0xffbf4055,
+];
 
 class _SettingsPageState extends ConsumerState<SettingsPage> {
-  static const _accentColors = [
-    0xffa2391a,
-    0xffe05d38,
-    0xffef8f00,
-    0xffd2a900,
-    0xff557a36,
-    0xff008c72,
-    0xff008a9a,
-    0xff3567b7,
-    0xff6558c5,
-    0xff76548f,
-    0xffb23a73,
-    0xffbf4055,
-  ];
-
-  final TextEditingController _newsInterestController = TextEditingController();
-  _SettingsSection? _openSection;
-
-  @override
-  void dispose() {
-    _newsInterestController.dispose();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsViewModelProvider);
     final signedInUser = ref.watch(authenticatedUserProvider).value;
-    final authentication = ref.watch(authenticationViewModelProvider);
-    final theme = Theme.of(context);
     final name = signedInUser?.displayName?.trim() ?? '';
     final email = signedInUser?.email?.trim() ?? '';
     return SafeArea(
@@ -79,22 +58,21 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (!compact)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      'Settings',
-                      style: theme.textTheme.displaySmall,
-                    ),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    AppSpacing.xl,
+                    AppSpacing.lg,
+                    AppSpacing.xl,
+                    AppSpacing.md,
                   ),
+                  child: PageHeading('Settings'),
                 ),
               Padding(
                 padding: EdgeInsets.fromLTRB(
-                  16,
-                  compact ? 4 : 0,
-                  16,
-                  compact ? 4 : 12,
+                  AppSpacing.lg,
+                  compact ? AppSpacing.xs : 0,
+                  AppSpacing.lg,
+                  compact ? AppSpacing.xs : AppSpacing.md,
                 ),
                 child: _AccountHeader(
                   signedIn: signedInUser != null,
@@ -102,9 +80,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   email: email,
                   compact: compact,
                   onOpen: _openAuthentication,
-                  onEdit: signedInUser != null && !authentication.isLoading
-                      ? () => _changeDisplayName(name)
-                      : null,
                 ),
               ),
               Expanded(
@@ -120,270 +95,76 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
                   ),
                   data: (settings) => ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      0,
+                      AppSpacing.lg,
+                      AppSpacing.xxl,
+                    ),
                     children: [
-                      const _GroupHeading('Diary preferences'),
-                      _CollapsibleSettingsSection(
+                      const SectionHeading('Diary preferences'),
+                      _SettingsNavRow(
                         title: 'Personalization',
                         detail: settings.isDarkMode
                             ? 'Dark theme'
                             : 'Light theme',
                         icon: Icons.tune_rounded,
-                        isExpanded:
-                            _openSection == _SettingsSection.personalization,
-                        onTap: () =>
-                            _toggleSection(_SettingsSection.personalization),
-                        child: _PersonalizationCard(
-                          settings: settings,
-                          accentColors: _accentColors,
-                        ),
+                        page: const _PersonalizationSettings(),
                       ),
-                      _CollapsibleSettingsSection(
+                      _SettingsNavRow(
                         title: 'Automatic diary',
                         detail: settings.automaticTrackingEnabled
                             ? 'Tracking enabled'
                             : 'Tracking paused',
                         icon: Icons.auto_awesome_outlined,
-                        isExpanded:
-                            _openSection == _SettingsSection.automaticDiary,
-                        onTap: () =>
-                            _toggleSection(_SettingsSection.automaticDiary),
-                        child: Column(
-                          children: [
-                            const _BackgroundLocationCard(),
-                            Card(
-                              child: SwitchListTile.adaptive(
-                                secondary: const Icon(
-                                  Icons.directions_outlined,
-                                ),
-                                title: const Text('Improve travel detection'),
-                                subtitle: const Text(
-                                  'Use your phone’s motion activity to recognize walking, cycling, or vehicle trips.',
-                                ),
-                                value: settings.tripMotionEnabled,
-                                onChanged: (enabled) async {
-                                  final messenger = ScaffoldMessenger.of(
-                                    context,
-                                  );
-                                  final viewModel = ref.read(
-                                    settingsViewModelProvider.notifier,
-                                  );
-                                  try {
-                                    if (!await viewModel.setTripMotionEnabled(
-                                          enabled,
-                                        ) &&
-                                        messenger.mounted) {
-                                      messenger.showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                            'Motion access is unavailable. Trips will use GPS.',
-                                          ),
-                                        ),
-                                      );
-                                    }
-                                  } catch (_) {
-                                    if (messenger.mounted) {
-                                      messenger.showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                            'Could not save the travel detection setting.',
-                                          ),
-                                        ),
-                                      );
-                                    }
-                                  }
-                                },
-                              ),
-                            ),
-                            Card(
-                              child: SwitchListTile.adaptive(
-                                secondary: const Icon(Icons.place_outlined),
-                                title: const Text('Neighbourhoods'),
-                                subtitle: const Text(
-                                  'Share stop coordinates with Wikimedia for public place details. '
-                                  'Opening a place photo can also look up the stop in Google Maps.',
-                                ),
-                                value: settings.landmarkRecognitionEnabled,
-                                onChanged: (enabled) => ref
-                                    .read(settingsViewModelProvider.notifier)
-                                    .setLandmarkRecognitionEnabled(enabled),
-                              ),
-                            ),
-                            Card(
-                              child: SwitchListTile.adaptive(
-                                title: const Text('Automatic AI summaries'),
-                                subtitle: const Text(
-                                  'After midnight, send the completed day’s timeline to Gemini for a draft. '
-                                  'News interests can add a short snippet with sources.',
-                                ),
-                                value: settings.automaticSummariesEnabled,
-                                onChanged: signedInUser == null
-                                    ? null
-                                    : (enabled) async {
-                                        try {
-                                          await ref
-                                              .read(
-                                                settingsViewModelProvider
-                                                    .notifier,
-                                              )
-                                              .setAutomaticSummariesEnabled(
-                                                enabled,
-                                              );
-                                        } catch (_) {
-                                          if (context.mounted) {
-                                            ScaffoldMessenger.of(context)
-                                                .showSnackBar(
-                                                  const SnackBar(
-                                                    content: Text(
-                                                      'Could not save the summary setting.',
-                                                    ),
-                                                  ),
-                                                );
-                                          }
-                                        }
-                                      },
-                              ),
-                            ),
-                          ],
-                        ),
+                        page: const _AutomaticDiarySettings(),
                       ),
-                      _CollapsibleSettingsSection(
+                      _SettingsNavRow(
                         title: 'Notifications',
                         detail: settings.notificationsEnabled
                             ? 'Enabled'
                             : 'Off',
                         icon: Icons.notifications_outlined,
-                        isExpanded:
-                            _openSection == _SettingsSection.notifications,
-                        onTap: () =>
-                            _toggleSection(_SettingsSection.notifications),
-                        child: const _NotificationsCard(),
+                        page: const _NotificationsCard(),
                       ),
-                      _CollapsibleSettingsSection(
+                      _SettingsNavRow(
                         title: 'Integrations',
                         detail: settings.healthIntegrationEnabled
                             ? 'Health enabled'
                             : 'Health',
                         icon: Icons.extension_outlined,
-                        isExpanded:
-                            _openSection == _SettingsSection.integrations,
-                        onTap: () =>
-                            _toggleSection(_SettingsSection.integrations),
-                        child: const _HealthIntegrationCard(),
+                        page: const _HealthIntegrationCard(),
                       ),
-                      _CollapsibleSettingsSection(
+                      _SettingsNavRow(
                         title: 'News interests',
                         detail: settings.newsInterests.isEmpty
                             ? 'Choose topics'
                             : settings.newsInterests.join(' · '),
                         icon: Icons.newspaper_outlined,
-                        isExpanded: _openSection == _SettingsSection.news,
-                        onTap: () => _toggleSection(_SettingsSection.news),
-                        child: Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Add topics for the news snippet in automatic diary summaries.',
-                                ),
-                                const SizedBox(height: 14),
-                                TextField(
-                                  controller: _newsInterestController,
-                                  textInputAction: TextInputAction.done,
-                                  onSubmitted: (_) => _addNewsInterest(),
-                                  decoration: InputDecoration(
-                                    hintText: 'e.g. technology, local sports',
-                                    prefixIcon: const Icon(
-                                      Icons.newspaper_outlined,
-                                    ),
-                                    suffixIcon: IconButton(
-                                      tooltip: 'Add interest',
-                                      onPressed: _addNewsInterest,
-                                      icon: const Icon(Icons.add),
-                                    ),
-                                  ),
-                                ),
-                                if (settings.newsInterests.isNotEmpty) ...[
-                                  const SizedBox(height: 14),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: [
-                                      for (final interest
-                                          in settings.newsInterests)
-                                        InputChip(
-                                          label: Text(interest),
-                                          onDeleted: () => ref
-                                              .read(
-                                                settingsViewModelProvider
-                                                    .notifier,
-                                              )
-                                              .removeNewsInterest(interest),
-                                        ),
-                                    ],
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
+                        page: const _NewsInterestsCard(),
                       ),
-                      const _GroupHeading('Privacy & data'),
-                      _CollapsibleSettingsSection(
+                      const SectionHeading('Privacy & data'),
+                      const _SettingsNavRow(
                         title: 'Privacy & security',
                         detail: 'PIN and biometrics',
                         icon: Icons.security_rounded,
-                        isExpanded: _openSection == _SettingsSection.security,
-                        onTap: () => _toggleSection(_SettingsSection.security),
-                        child: signedInUser == null
-                            ? const Card(
-                                child: ListTile(
-                                  title: Text('Sign in to manage the app lock'),
-                                ),
-                              )
-                            : AppLockSettingsCard(userId: signedInUser.uid),
+                        page: _SecuritySettings(),
                       ),
-                      _CollapsibleSettingsSection(
-                        title: 'Backups',
-                        detail: settings.backupsEnabled
-                            ? 'Cloud backups enabled'
-                            : 'Cloud backups off',
-                        icon: Icons.cloud_outlined,
-                        isExpanded: _openSection == _SettingsSection.backups,
-                        onTap: () => _toggleSection(_SettingsSection.backups),
-                        child: const _CloudBackupCard(),
-                      ),
-                      _CollapsibleSettingsSection(
+                      _SettingsNavRow(
                         title: 'Storage',
-                        detail: 'Manage deleted entries',
+                        detail: settings.backupsEnabled
+                            ? 'Cloud backups on · Trash'
+                            : 'Cloud backups off · Trash',
                         icon: Icons.storage_outlined,
-                        isExpanded: _openSection == _SettingsSection.storage,
-                        onTap: () => _toggleSection(_SettingsSection.storage),
-                        child: Card(
-                          child: ListTile(
-                            leading: const Icon(Icons.delete_outline_rounded),
-                            title: const Text('Trash'),
-                            subtitle: const Text(
-                              'Deleted entries are kept for 30 days',
-                            ),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: _openTrash,
-                          ),
-                        ),
+                        page: const _StorageSettings(),
                       ),
-                      _CollapsibleSettingsSection(
+                      const _SettingsNavRow(
                         title: 'Diagnostics',
                         detail: 'Tracking logs and device checks',
                         icon: Icons.bug_report_outlined,
-                        isExpanded:
-                            _openSection == _SettingsSection.diagnostics,
-                        onTap: () =>
-                            _toggleSection(_SettingsSection.diagnostics),
-                        child: const _DiagnosticsCard(),
+                        page: _DiagnosticsCard(),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: AppSpacing.md),
                     ],
                   ),
                 ),
@@ -395,56 +176,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
   }
 
-  // Opens one section at a time, or closes it when tapped again.
-  void _toggleSection(_SettingsSection section) {
-    setState(() {
-      _openSection = _openSection == section ? null : section;
-    });
-  }
-
-  Future<void> _addNewsInterest() async {
-    final interest = _newsInterestController.text;
-    if (interest.trim().isEmpty) return;
-
-    await ref
-        .read(settingsViewModelProvider.notifier)
-        .addNewsInterest(interest);
-    _newsInterestController.clear();
-  }
-
   void _openAuthentication() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (context) => const AuthenticationPage()),
     );
   }
-
-  void _openTrash() {
-    ref.invalidate(trashViewModelProvider);
-    Navigator.of(context)
-        .push<void>(MaterialPageRoute(builder: (context) => const TrashPage()));
-  }
-
-  Future<void> _changeDisplayName(String currentName) async {
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => _DisplayNameDialog(currentName: currentName),
-    );
-    if (!mounted || name == null) return;
-
-    final success = await ref
-        .read(authenticationViewModelProvider.notifier)
-        .updateDisplayName(name);
-    if (!mounted) return;
-
-    final message = success
-        ? 'Display name updated.'
-        : ref.read(authenticationViewModelProvider).errorMessage ??
-              'Could not update your name.';
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
 }
 
+// Opens the account page, where the name, email and password are changed.
 class _AccountHeader extends StatelessWidget {
   const _AccountHeader({
     required this.signedIn,
@@ -452,12 +191,10 @@ class _AccountHeader extends StatelessWidget {
     required this.email,
     required this.compact,
     required this.onOpen,
-    required this.onEdit,
   });
   final bool signedIn, compact;
   final String name, email;
   final VoidCallback onOpen;
-  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -484,8 +221,8 @@ class _AccountHeader extends StatelessWidget {
               onTap: onOpen,
               child: Padding(
                 padding: EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: compact ? 7 : 14,
+                  horizontal: AppSpacing.lg,
+                  vertical: compact ? AppSpacing.sm : AppSpacing.lg,
                 ),
                 child: Row(
                   children: [
@@ -502,7 +239,7 @@ class _AccountHeader extends StatelessWidget {
                               ),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: AppSpacing.md),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -538,39 +275,10 @@ class _AccountHeader extends StatelessWidget {
               ),
             ),
           ),
-          if (signedIn) ...[
-            SizedBox(
-              height: 24,
-              child: VerticalDivider(
-                width: 1,
-                color: colors.onPrimaryContainer.withValues(alpha: .2),
-              ),
-            ),
-            IconButton(
-              tooltip: 'Edit display name',
-              onPressed: onEdit,
-              color: colors.onPrimaryContainer,
-              icon: const Icon(Icons.edit_outlined, size: 19),
-            ),
-            const SizedBox(width: 4),
-          ],
         ],
       ),
     );
   }
-}
-
-class _GroupHeading extends StatelessWidget {
-  const _GroupHeading(this.title);
-  final String title;
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(6, 14, 6, 10),
-    child: Semantics(
-      header: true,
-      child: Text(title, style: Theme.of(context).textTheme.titleLarge),
-    ),
-  );
 }
 
 class _PersonalizationCard extends ConsumerWidget {
@@ -587,36 +295,27 @@ class _PersonalizationCard extends ConsumerWidget {
     final theme = Theme.of(context);
     final settingsController = ref.read(settingsViewModelProvider.notifier);
 
-    return Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-            child: Row(
-              children: [
-                const Icon(Icons.palette_outlined),
-                const SizedBox(width: 10),
-                Text('Appearance', style: theme.textTheme.titleMedium),
-              ],
-            ),
-          ),
-          SwitchListTile.adaptive(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionHeading('Appearance', icon: Icons.palette_outlined),
+        Card(
+          child: SwitchListTile.adaptive(
             title: const Text('Dark theme'),
             subtitle: const Text('Switch between light and dark mode'),
             value: settings.isDarkMode,
             onChanged: settingsController.setDarkMode,
           ),
-          const Divider(height: 1),
-          AppFontSetting(selected: settings.fontFamily),
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.all(16),
+        ),
+        Card(child: AppFontSetting(selected: settings.fontFamily)),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.lg),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Accent color'),
-                const SizedBox(height: 14),
+                Text('Accent color', style: theme.textTheme.bodyLarge),
+                const SizedBox(height: AppSpacing.lg),
                 Wrap(
                   spacing: 12,
                   runSpacing: 12,
@@ -636,18 +335,10 @@ class _PersonalizationCard extends ConsumerWidget {
               ],
             ),
           ),
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-            child: Row(
-              children: [
-                const Icon(Icons.straighten_outlined),
-                const SizedBox(width: 10),
-                Text('Units & time', style: theme.textTheme.titleMedium),
-              ],
-            ),
-          ),
-          _UnitSettingRow<TemperatureUnit>(
+        ),
+        const SectionHeading('Units & time', icon: Icons.straighten_outlined),
+        Card(
+          child: _UnitSettingRow<TemperatureUnit>(
             title: 'Temperature',
             segments: const [
               ButtonSegment(value: TemperatureUnit.celsius, label: Text('°C')),
@@ -659,8 +350,9 @@ class _PersonalizationCard extends ConsumerWidget {
             selected: settings.temperatureUnit,
             onChanged: settingsController.setTemperatureUnit,
           ),
-          const Divider(height: 1),
-          _UnitSettingRow<DistanceUnit>(
+        ),
+        Card(
+          child: _UnitSettingRow<DistanceUnit>(
             title: 'Distance',
             segments: const [
               ButtonSegment(value: DistanceUnit.kilometers, label: Text('km')),
@@ -669,8 +361,9 @@ class _PersonalizationCard extends ConsumerWidget {
             selected: settings.distanceUnit,
             onChanged: settingsController.setDistanceUnit,
           ),
-          const Divider(height: 1),
-          _UnitSettingRow<TimeFormat>(
+        ),
+        Card(
+          child: _UnitSettingRow<TimeFormat>(
             title: 'Time',
             segments: const [
               ButtonSegment(value: TimeFormat.hour24, label: Text('24hr')),
@@ -679,115 +372,323 @@ class _PersonalizationCard extends ConsumerWidget {
             selected: settings.timeFormat,
             onChanged: settingsController.setTimeFormat,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
 
-class _CollapsibleSettingsSection extends StatelessWidget {
-  const _CollapsibleSettingsSection({
+/// One row on the main Settings list; tapping it opens [page] full screen.
+class _SettingsNavRow extends StatelessWidget {
+  const _SettingsNavRow({
     required this.title,
     required this.detail,
     required this.icon,
-    required this.isExpanded,
-    required this.onTap,
-    required this.child,
+    required this.page,
   });
 
   final String title;
   final String detail;
   final IconData icon;
-  final bool isExpanded;
-  final VoidCallback onTap;
-  final Widget child;
+  final Widget page;
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        children: [
-          Material(
-            color: isExpanded
-                ? colors.primaryContainer.withValues(alpha: .45)
-                : colors.surfaceContainerLow,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(color: colors.outlineVariant),
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Material(
+        color: colors.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+        child: Semantics(
+          button: true,
+          child: InkWell(
+            // Each section opens as a standard page; the section widgets
+            // watch their own providers, so the page stays current.
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => AppPage(title: title, children: [page]),
+              ),
             ),
-            child: Semantics(
-              expanded: isExpanded,
-              button: true,
-              child: InkWell(
-                onTap: onTap,
-                borderRadius: BorderRadius.circular(16),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.md,
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: AppSizes.iconBadge,
+                    height: AppSizes.iconBadge,
+                    decoration: BoxDecoration(
+                      color: colors.secondaryContainer,
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                    ),
+                    child: Icon(
+                      icon,
+                      size: 19,
+                      color: colors.onSecondaryContainer,
+                    ),
                   ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: isExpanded
-                              ? colors.primary
-                              : colors.secondaryContainer,
-                          borderRadius: BorderRadius.circular(10),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title, style: theme.textTheme.titleMedium),
+                        Text(
+                          detail,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
                         ),
-                        child: Icon(
-                          icon,
-                          size: 19,
-                          color: isExpanded
-                              ? colors.onPrimary
-                              : colors.onSecondaryContainer,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            Text(
-                              detail,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: colors.onSurfaceVariant),
-                            ),
-                          ],
-                        ),
-                      ),
-                      AnimatedRotation(
-                        turns: isExpanded ? 0.5 : 0,
-                        duration: const Duration(milliseconds: 180),
-                        child: const Icon(Icons.keyboard_arrow_down_rounded),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
+                  const Icon(Icons.chevron_right_rounded),
+                ],
               ),
             ),
           ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: isExpanded
-                ? Padding(padding: const EdgeInsets.only(top: 6), child: child)
-                : const SizedBox(width: double.infinity),
-          ),
-        ],
+        ),
       ),
+    );
+  }
+}
+
+class _PersonalizationSettings extends ConsumerWidget {
+  const _PersonalizationSettings();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(settingsViewModelProvider).value;
+    if (settings == null) return const SizedBox.shrink();
+    return _PersonalizationCard(
+      settings: settings,
+      accentColors: _accentColors,
+    );
+  }
+}
+
+class _AutomaticDiarySettings extends ConsumerWidget {
+  const _AutomaticDiarySettings();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(settingsViewModelProvider).value;
+    final signedIn = ref.watch(authenticatedUserProvider).value != null;
+    if (settings == null) return const SizedBox.shrink();
+    return Column(
+      children: [
+        const _BackgroundLocationCard(),
+        Card(
+          child: SwitchListTile.adaptive(
+            secondary: const Icon(Icons.directions_outlined),
+            title: const Text('Improve travel detection'),
+            subtitle: const Text(
+              'Use your phone’s motion activity to recognize walking, cycling, or vehicle trips.',
+            ),
+            value: settings.tripMotionEnabled,
+            onChanged: (enabled) async {
+              final messenger = ScaffoldMessenger.of(context);
+              final viewModel = ref.read(settingsViewModelProvider.notifier);
+              try {
+                if (!await viewModel.setTripMotionEnabled(enabled) &&
+                    messenger.mounted) {
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Motion access is unavailable. Trips will use GPS.',
+                      ),
+                    ),
+                  );
+                }
+              } catch (_) {
+                if (messenger.mounted) {
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Could not save the travel detection setting.',
+                      ),
+                    ),
+                  );
+                }
+              }
+            },
+          ),
+        ),
+        Card(
+          child: SwitchListTile.adaptive(
+            secondary: const Icon(Icons.place_outlined),
+            title: const Text('Neighbourhoods'),
+            subtitle: const Text(
+              'Name the places you stop at, like shops, cafés, schools and '
+              'landmarks. Stop coordinates are shared with Google Maps for the '
+              'name and with Wikimedia for public details and photos.',
+            ),
+            value: settings.landmarkRecognitionEnabled,
+            onChanged: (enabled) => ref
+                .read(settingsViewModelProvider.notifier)
+                .setLandmarkRecognitionEnabled(enabled),
+          ),
+        ),
+        Card(
+          child: SwitchListTile.adaptive(
+            title: const Text('Automatic AI summaries'),
+            subtitle: const Text(
+              'After midnight, send the completed day’s timeline to Gemini for a draft. '
+              'News interests can add a short snippet with sources.',
+            ),
+            value: settings.automaticSummariesEnabled,
+            onChanged: !signedIn
+                ? null
+                : (enabled) async {
+                    try {
+                      await ref
+                          .read(settingsViewModelProvider.notifier)
+                          .setAutomaticSummariesEnabled(enabled);
+                    } catch (_) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Could not save the summary setting.',
+                            ),
+                          ),
+                        );
+                      }
+                    }
+                  },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _NewsInterestsCard extends ConsumerStatefulWidget {
+  const _NewsInterestsCard();
+
+  @override
+  ConsumerState<_NewsInterestsCard> createState() => _NewsInterestsCardState();
+}
+
+class _NewsInterestsCardState extends ConsumerState<_NewsInterestsCard> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _add() async {
+    final interest = _controller.text;
+    if (interest.trim().isEmpty) return;
+    await ref
+        .read(settingsViewModelProvider.notifier)
+        .addNewsInterest(interest);
+    _controller.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final interests =
+        ref.watch(settingsViewModelProvider).value?.newsInterests ?? const [];
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Add topics for the news snippet in automatic diary summaries.',
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            TextField(
+              controller: _controller,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _add(),
+              decoration: InputDecoration(
+                hintText: 'e.g. technology, local sports',
+                prefixIcon: const Icon(Icons.newspaper_outlined),
+                suffixIcon: IconButton(
+                  tooltip: 'Add interest',
+                  onPressed: _add,
+                  icon: const Icon(Icons.add),
+                ),
+              ),
+            ),
+            if (interests.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.lg),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final interest in interests)
+                    InputChip(
+                      label: Text(interest),
+                      onDeleted: () => ref
+                          .read(settingsViewModelProvider.notifier)
+                          .removeNewsInterest(interest),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SecuritySettings extends ConsumerWidget {
+  const _SecuritySettings();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final user = ref.watch(authenticatedUserProvider).value;
+    if (user == null) {
+      return const Card(
+        child: ListTile(title: Text('Sign in to manage the app lock')),
+      );
+    }
+    return AppLockSettingsCard(userId: user.uid);
+  }
+}
+
+/// Cloud backups and the trash together.
+class _StorageSettings extends ConsumerWidget {
+  const _StorageSettings();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Column(
+      children: [
+        const _CloudBackupCard(),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.delete_outline_rounded),
+            title: const Text('Trash'),
+            subtitle: const Text('Deleted entries are kept for 30 days'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              ref.invalidate(trashViewModelProvider);
+              Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (context) => const TrashPage()),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
@@ -893,7 +794,12 @@ class _BackgroundLocationCardState
               (!trackingStatus.isRecording ||
                   trackingStatus.wantsAlwaysPermission))
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                0,
+                AppSpacing.lg,
+                AppSpacing.md,
+              ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
@@ -903,7 +809,7 @@ class _BackgroundLocationCardState
                         .openSettings(),
                     child: const Text('Open settings'),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: AppSpacing.sm),
                   FilledButton.tonal(
                     onPressed: () => ref
                         .read(backgroundTrackingControllerProvider.notifier)
@@ -982,10 +888,10 @@ class _NotificationsCard extends ConsumerWidget {
       alwaysUse24HourFormat: preferences.timeFormat == TimeFormat.hour24,
     );
 
-    return Card(
-      child: Column(
-        children: [
-          SwitchListTile.adaptive(
+    return Column(
+      children: [
+        Card(
+          child: SwitchListTile.adaptive(
             secondary: const Icon(Icons.notifications_outlined),
             title: const Text('Allow notifications'),
             subtitle: Text(
@@ -998,28 +904,43 @@ class _NotificationsCard extends ConsumerWidget {
                       .read(notificationViewModelProvider.notifier)
                       .setNotificationsEnabled(value),
           ),
-          if (preferences.enabled) ...[
-            const Divider(height: 1),
-            SwitchListTile.adaptive(
-              secondary: const Icon(Icons.edit_calendar_outlined),
-              title: const Text('Daily diary reminder'),
-              subtitle: const Text('Remind me to finish today\'s entry'),
-              value: preferences.dailyEnabled,
-              onChanged: (value) => ref
-                  .read(notificationViewModelProvider.notifier)
-                  .setDailyReminderEnabled(value),
+        ),
+        if (preferences.enabled) ...[
+          // The reminder and its time stay together in one card.
+          Card(
+            child: Column(
+              children: [
+                SwitchListTile.adaptive(
+                  secondary: const Icon(Icons.edit_calendar_outlined),
+                  title: const Text('Daily diary reminder'),
+                  subtitle: const Text('Remind me to finish today\'s entry'),
+                  value: preferences.dailyEnabled,
+                  onChanged: (value) => ref
+                      .read(notificationViewModelProvider.notifier)
+                      .setDailyReminderEnabled(value),
+                ),
+                ListTile(
+                  enabled: preferences.dailyEnabled,
+                  leading: const Icon(Icons.schedule_outlined),
+                  title: const Text('Reminder time'),
+                  trailing: Text(
+                    timeLabel,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: preferences.dailyEnabled
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(context).disabledColor,
+                    ),
+                  ),
+                  onTap: preferences.dailyEnabled
+                      ? () => _pickReminderTime(context, ref, reminderTime)
+                      : null,
+                ),
+              ],
             ),
-            ListTile(
-              enabled: preferences.dailyEnabled,
-              leading: const Icon(Icons.schedule_outlined),
-              title: const Text('Reminder time'),
-              trailing: Text(timeLabel),
-              onTap: preferences.dailyEnabled
-                  ? () => _pickReminderTime(context, ref, reminderTime)
-                  : null,
-            ),
-            const Divider(height: 1),
-            SwitchListTile.adaptive(
+          ),
+          Card(
+            child: SwitchListTile.adaptive(
               secondary: const Icon(Icons.add_a_photo_outlined),
               title: const Text('New place prompts'),
               subtitle: const Text(
@@ -1030,9 +951,9 @@ class _NotificationsCard extends ConsumerWidget {
                   .read(notificationViewModelProvider.notifier)
                   .setNewPlacePromptsEnabled(value),
             ),
-          ],
+          ),
         ],
-      ),
+      ],
     );
   }
 
@@ -1067,6 +988,9 @@ class _CloudBackupCard extends ConsumerWidget {
     final backupState = ref.watch(cloudBackupViewModelProvider);
     final backup = backupState.value;
     final isBusy = backupState.isLoading || (backup?.isBusy ?? false);
+    // Turning backups on or off is a local setting: it only waits for an
+    // upload or restore to finish, never for the cloud status to load.
+    final isTransferring = backup?.isBusy ?? false;
     final lastBackup = backup?.lastBackup;
 
     return Card(
@@ -1076,16 +1000,30 @@ class _CloudBackupCard extends ConsumerWidget {
             secondary: const Icon(Icons.cloud_outlined),
             title: const Text('Cloud backups'),
             subtitle: Text(
-              lastBackup == null
+              backupState.isLoading
+                  ? 'Checking cloud backup…'
+                  : lastBackup == null
                   ? 'No cloud backup yet'
                   : 'Last backup: ${_formatBackupTime(context, lastBackup)}',
             ),
             value: enabled,
-            onChanged: isBusy
+            onChanged: isTransferring
                 ? null
-                : (value) => ref
-                      .read(settingsViewModelProvider.notifier)
-                      .setBackupsEnabled(value),
+                : (value) async {
+                    try {
+                      await ref
+                          .read(settingsViewModelProvider.notifier)
+                          .setBackupsEnabled(value);
+                    } catch (_) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Could not save the backup setting.'),
+                          ),
+                        );
+                      }
+                    }
+                  },
           ),
           if (enabled) ...[
             if (isBusy)
@@ -1094,7 +1032,12 @@ class _CloudBackupCard extends ConsumerWidget {
               ),
             if (backup?.message != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.md,
+                  AppSpacing.lg,
+                  0,
+                ),
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
@@ -1108,33 +1051,42 @@ class _CloudBackupCard extends ConsumerWidget {
                 ),
               ),
             const Padding(
-              padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.md,
+                AppSpacing.lg,
+                0,
+              ),
               child: Text(
                 'Backups are private and linked to your signed-in account.',
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.tonalIcon(
-                      onPressed: isBusy ? null : () => _backUp(context, ref),
-                      icon: const Icon(Icons.cloud_upload_outlined),
-                      label: const Text('Backup now'),
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              // Both buttons take the height of the taller one.
+              child: IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: isBusy ? null : () => _backUp(context, ref),
+                        icon: const Icon(Icons.cloud_upload_outlined),
+                        label: const Text('Backup now'),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: isBusy || lastBackup == null
-                          ? null
-                          : () => _restore(context, ref),
-                      icon: const Icon(Icons.cloud_download_outlined),
-                      label: const Text('Restore'),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: isBusy || lastBackup == null
+                            ? null
+                            : () => _restore(context, ref),
+                        icon: const Icon(Icons.cloud_download_outlined),
+                        label: const Text('Restore'),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ],
@@ -1216,7 +1168,7 @@ class _DiagnosticsCardState extends ConsumerState<_DiagnosticsCard> {
   Widget build(BuildContext context) {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(AppSpacing.lg),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1227,7 +1179,7 @@ class _DiagnosticsCardState extends ConsumerState<_DiagnosticsCard> {
               'exact coordinates, diary text, media paths, passwords, or '
               'encryption keys.',
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: AppSpacing.md),
             FutureBuilder<DiagnosticLogInfo>(
               future: _info,
               builder: (context, snapshot) {
@@ -1246,10 +1198,10 @@ class _DiagnosticsCardState extends ConsumerState<_DiagnosticsCard> {
               },
             ),
             if (_isBusy) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.md),
               const LinearProgressIndicator(),
             ],
-            const SizedBox(height: 16),
+            const SizedBox(height: AppSpacing.lg),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -1384,72 +1336,6 @@ class _DiagnosticsCardState extends ConsumerState<_DiagnosticsCard> {
   }
 }
 
-// Small dialog used to edit the signed-in user's display name.
-class _DisplayNameDialog extends StatefulWidget {
-  const _DisplayNameDialog({required this.currentName});
-
-  final String currentName;
-
-  @override
-  State<_DisplayNameDialog> createState() => _DisplayNameDialogState();
-}
-
-class _DisplayNameDialogState extends State<_DisplayNameDialog> {
-  final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.currentName);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  // Checks the name and returns it to the settings page.
-  void _save() {
-    if (!(_formKey.currentState?.validate() ?? false)) return;
-    Navigator.of(context).pop(_controller.text.trim());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Change display name'),
-      content: Form(
-        key: _formKey,
-        child: TextFormField(
-          controller: _controller,
-          textCapitalization: TextCapitalization.words,
-          textInputAction: TextInputAction.done,
-          decoration: const InputDecoration(
-            labelText: 'Name',
-            prefixIcon: Icon(Icons.person_outline_rounded),
-          ),
-          validator: (value) {
-            final cleanName = value?.trim() ?? '';
-            if (cleanName.isEmpty) return 'Enter your name.';
-            if (cleanName.length < 2) return 'Enter at least 2 characters.';
-            return null;
-          },
-          onFieldSubmitted: (_) => _save(),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(onPressed: _save, child: const Text('Save')),
-      ],
-    );
-  }
-}
-
 // Reusable two-choice control used for temperature, distance, and time.
 class _UnitSettingRow<T> extends StatelessWidget {
   const _UnitSettingRow({
@@ -1467,7 +1353,10 @@ class _UnitSettingRow<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.md,
+      ),
       child: Row(
         children: [
           Expanded(child: Text(title)),

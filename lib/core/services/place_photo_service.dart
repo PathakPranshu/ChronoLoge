@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +8,7 @@ import '../database/database_constants.dart';
 import '../database/database_providers.dart';
 import '../database/diary_database.dart';
 import '../database/settings_database.dart';
+import 'photo_cache.dart';
 
 final placePhotoServiceProvider = Provider(
   (ref) => PlacePhotoService(
@@ -14,7 +17,6 @@ final placePhotoServiceProvider = Provider(
   ),
 );
 
-typedef PlacePhotoChoice = ({String placeId, String name});
 typedef PlacePhotoAuthor = ({String name, Uri? profile, Uri? avatar});
 
 class PlacePhotoPreview {
@@ -29,11 +31,12 @@ class PlacePhotoPreview {
   final List<PlacePhotoAuthor> authors;
 }
 
+/// The photo found for a card, or none. The server always settles on one
+/// place itself, so the user is never asked to choose.
 class PlacePhotoResult {
-  const PlacePhotoResult({this.photo, this.choices = const []});
+  const PlacePhotoResult({this.photo});
 
   final PlacePhotoPreview? photo;
-  final List<PlacePhotoChoice> choices;
 }
 
 /// Uses the signed-in callable to load a temporary photo and remember the ID.
@@ -43,23 +46,77 @@ class PlacePhotoService {
   final DiaryDatabase _diary;
   final SettingsDatabase _settings;
 
-  Future<PlacePhotoResult> load(
+  /// The photo saved on the phone for this card, or a Google lookup the first
+  /// time, which is then saved so the card never asks Google again.
+  Future<PlacePhotoResult> loadCached(
     int timelineItemId, {
-    String? selectedPlaceId,
+    String? placeName,
   }) async {
+    final location = await _diary.getPlacePhotoLocation(timelineItemId);
+    if (location == null) return const PlacePhotoResult();
+    // Keyed by the stop itself (time and place), not the card's database ID,
+    // which starts again from 1 if the diary is reset.
+    final key =
+        'google_${PhotoCache.keyFor('${location.recordedAt}|'
+        '${location.latitude}|${location.longitude}')}';
+    final saved = await PhotoCache.image(key);
+    final details = await PhotoCache.readDetails(key);
+    if (saved != null && details != null) {
+      return PlacePhotoResult(photo: _fromDetails(saved, details));
+    }
+    final result = await load(timelineItemId, placeName: placeName);
+    final photo = result.photo;
+    if (photo == null) return result;
+    final file = await PhotoCache.download(key, photo.image);
+    if (file == null) return result;
+    final credits = {
+      'source': photo.source.toString(),
+      'authors': [
+        for (final author in photo.authors)
+          {
+            'name': author.name,
+            'profile': author.profile?.toString(),
+            'avatar': author.avatar?.toString(),
+          },
+      ],
+    };
+    await PhotoCache.writeDetails(key, credits);
+    return PlacePhotoResult(photo: _fromDetails(file, credits));
+  }
+
+  PlacePhotoPreview _fromDetails(File image, Map<String, dynamic> details) {
+    Uri? uri(Object? value) => value is String ? Uri.tryParse(value) : null;
+    return PlacePhotoPreview(
+      image: image.uri,
+      source: uri(details['source']) ?? Uri.https('www.google.com', '/maps'),
+      authors: [
+        for (final author
+            in (details['authors'] as List? ?? []).whereType<Map>())
+          if (author['name'] is String)
+            (
+              name: author['name'] as String,
+              profile: uri(author['profile']),
+              avatar: uri(author['avatar']),
+            ),
+      ],
+    );
+  }
+
+  Future<PlacePhotoResult> load(int timelineItemId, {String? placeName}) async {
     final auth = FirebaseAuth.instance;
     final userId = auth.currentUser?.uid;
     if (userId == null || !await _isEnabled()) return const PlacePhotoResult();
 
     final location = await _diary.getPlacePhotoLocation(timelineItemId);
     if (location == null) return const PlacePhotoResult();
-    final id = selectedPlaceId ?? location.placeId;
+    final id = location.placeId;
     final accuracy = location.accuracyMetres;
-    if (id == null &&
-        (accuracy == null ||
-            !accuracy.isFinite ||
-            accuracy <= 0 ||
-            accuracy > 35)) {
+    final precise =
+        accuracy != null && accuracy.isFinite && accuracy > 0 && accuracy <= 35;
+    final name = placeName?.trim() ?? '';
+    // Without a saved place or a precise fix, the card's place name (e.g.
+    // "Vidhana Soudha") is searched near the stop instead.
+    if (id == null && !precise && name.length < 2) {
       return const PlacePhotoResult();
     }
     if (auth.currentUser?.uid != userId) return const PlacePhotoResult();
@@ -76,7 +133,8 @@ class PlacePhotoService {
           else ...{
             'latitude': location.latitude,
             'longitude': location.longitude,
-            'accuracyMetres': accuracy,
+            if (precise) 'accuracyMetres': accuracy,
+            if (name.length >= 2) 'name': name,
           },
         });
     if (!await _isEnabled() || auth.currentUser?.uid != userId) {
@@ -120,16 +178,7 @@ class PlacePhotoService {
         }
       }
     }
-    return PlacePhotoResult(
-      choices: [
-        for (final choice in (data['choices'] as List? ?? []).whereType<Map>())
-          if (choice['placeId'] is String && choice['name'] is String)
-            (
-              placeId: choice['placeId'] as String,
-              name: choice['name'] as String,
-            ),
-      ],
-    );
+    return const PlacePhotoResult();
   }
 
   Future<bool> _isEnabled() async =>

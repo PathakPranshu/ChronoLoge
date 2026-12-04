@@ -9,7 +9,13 @@ const {
   nearbySearchBody,
   venueTypes,
 } = require("./match-reviewed-venue");
-const { isPlaceId, loadPlacePhoto } = require("./place-photo");
+const {
+  cleanPlaceName,
+  hasLocation,
+  isPlaceId,
+  loadPlacePhoto,
+} = require("./place-photo");
+const { identifyPlace, isUsableNamingFix } = require("./identify-place");
 const { parseDiaryRequest, generateDiaryDraft } = require("./generate-diary-draft");
 
 initializeApp();
@@ -65,7 +71,7 @@ exports.lookupReviewedVenue = onCall({
 }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to look up a venue.");
   const fix = request.data ?? {};
-  if (fix.action === "photo") return lookupPlacePhoto(request.auth.uid, fix);
+  if (fix.action === "photo") return lookupPlacePhoto(fix);
   if (!isUsableFix(fix)) {
     console.info("Reviewed venue lookup outcome: unusable_fix");
     return { placeId: null };
@@ -100,22 +106,59 @@ exports.lookupReviewedVenue = onCall({
 });
 
 // Loads one preview on demand and returns only what is needed to display it.
-async function lookupPlacePhoto(uid, data) {
+async function lookupPlacePhoto(data) {
   const placeId = data.placeId;
-  if (placeId != null ? !isPlaceId(placeId) : !isUsableFix(data)) {
-    throw new HttpsError("invalid-argument", "A place ID or a precise location is required.");
+  const name = cleanPlaceName(data.name);
+  const valid = placeId != null
+    ? isPlaceId(placeId)
+    : isUsableFix(data) || (name != null && hasLocation(data));
+  if (!valid) {
+    throw new HttpsError("invalid-argument",
+      "A place ID, a precise location, or a place name and location is required.");
   }
-  if (!await reserveRequest(uid, "place-photo-quota", 25, 10)) {
-    throw new HttpsError("resource-exhausted", "Today's place photo limit has been reached.");
-  }
+  // No daily limit on photo previews.
 
   try {
-    const preview = await loadPlacePhoto({ fix: data, placeId, key: placesKey.value() });
+    const preview = await loadPlacePhoto({
+      fix: data,
+      placeId,
+      name,
+      key: placesKey.value(),
+    });
     return { photoLookup: true, ...preview };
   } catch (_) {
     throw new HttpsError("unavailable", "Place photos are temporarily unavailable.");
   }
 }
+
+// Names the business, building or landmark at a confirmed stop, like Google
+// Maps would. Called once per stop, not per location fix.
+const maxNamingPerDay = 200;
+const maxNamingPerUserPerDay = 30;
+
+exports.identifyPlace = onCall({
+  region: "asia-south1",
+  secrets: [placesKey],
+  minInstances: 0,
+  maxInstances: 2,
+  timeoutSeconds: 15,
+}, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to name a place.");
+  const fix = request.data ?? {};
+  if (!isUsableNamingFix(fix)) return { place: null };
+  if (!await reserveRequest(request.auth.uid, "place-name-quota", maxNamingPerDay, maxNamingPerUserPerDay)) {
+    throw new HttpsError("resource-exhausted", "Today's place naming limit has been reached.");
+  }
+  try {
+    const place = await identifyPlace({ fix, key: placesKey.value() });
+    console.info(`Place naming outcome: ${place ? "matched" : "no_clear_match"}; ` +
+      `primary type: ${place?.primaryType ?? "none"}`);
+    return { place };
+  } catch (_) {
+    // Provider errors may contain request details. Keep them off the client and out of logs.
+    throw new HttpsError("unavailable", "Place naming is temporarily unavailable.");
+  }
+});
 
 exports.generateDiarySummary = onCall({
   region: "asia-south1",

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../viewmodels/voice_memo_view_model.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Opens the recorder and returns the saved audio path, or null on cancel.
 Future<String?> showVoiceMemoDialog(
@@ -53,14 +54,19 @@ class _VoiceMemoDialogState extends State<_VoiceMemoDialog> {
         if (!didPop) unawaited(_discard());
       },
       child: Dialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+        insetPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxxl),
         child: SizedBox(
           width: 340,
           height: 360,
           child: Stack(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(24, 24, 24, 22),
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.xxl,
+                  AppSpacing.xxl,
+                  AppSpacing.xxl,
+                  AppSpacing.xxl,
+                ),
                 child: Column(
                   children: [
                     Text(
@@ -68,7 +74,7 @@ class _VoiceMemoDialogState extends State<_VoiceMemoDialog> {
                       style: Theme.of(context).textTheme.titleLarge
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: AppSpacing.lg),
                     Expanded(
                       child: Center(
                         child: AnimatedSwitcher(
@@ -170,7 +176,7 @@ class _PreparingView extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         const CircularProgressIndicator(),
-        const SizedBox(height: 16),
+        const SizedBox(height: AppSpacing.lg),
         Text(message),
       ],
     );
@@ -202,7 +208,7 @@ class _ReadyView extends StatelessWidget {
             size: 40,
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: AppSpacing.xl),
         Text(
           '00:00.0',
           style: Theme.of(context).textTheme.headlineMedium?.copyWith(
@@ -210,12 +216,12 @@ class _ReadyView extends StatelessWidget {
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
-        const SizedBox(height: 26),
+        const SizedBox(height: AppSpacing.xxl),
         IconButton.filled(
           tooltip: 'Start recording',
           onPressed: onStart,
           iconSize: 30,
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(AppSpacing.xl),
           icon: const Icon(Icons.play_arrow_rounded),
         ),
       ],
@@ -260,7 +266,7 @@ class _RecordingView extends StatelessWidget {
             size: 38,
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: AppSpacing.xl),
         Text(
           _formatTimer(elapsed),
           style: Theme.of(context).textTheme.headlineMedium?.copyWith(
@@ -268,9 +274,9 @@ class _RecordingView extends StatelessWidget {
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: AppSpacing.xs),
         Text(isPaused ? 'Paused' : 'Recording...'),
-        const SizedBox(height: 26),
+        const SizedBox(height: AppSpacing.xxl),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -279,7 +285,7 @@ class _RecordingView extends StatelessWidget {
               tooltip: isPaused ? 'Resume recording' : 'Pause recording',
               onPressed: onPauseOrResume,
             ),
-            const SizedBox(width: 28),
+            const SizedBox(width: AppSpacing.xxxl),
             _RoundControl(
               icon: Icons.stop_rounded,
               tooltip: 'Stop recording',
@@ -327,7 +333,7 @@ class _PreviewView extends StatelessWidget {
             size: 40,
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: AppSpacing.xl),
         Text(
           _formatTimer(elapsed, showTenths: false),
           style: Theme.of(context).textTheme.headlineMedium?.copyWith(
@@ -335,9 +341,9 @@ class _PreviewView extends StatelessWidget {
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: AppSpacing.xs),
         const Text('Ready to add'),
-        const SizedBox(height: 24),
+        const SizedBox(height: AppSpacing.xxl),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -346,7 +352,7 @@ class _PreviewView extends StatelessWidget {
               tooltip: isPlaying ? 'Pause replay' : 'Replay voice memo',
               onPressed: onReplay,
             ),
-            const SizedBox(width: 28),
+            const SizedBox(width: AppSpacing.xxxl),
             _RoundControl(
               icon: Icons.add_rounded,
               tooltip: 'Add voice memo',
@@ -372,9 +378,9 @@ class _ErrorView extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         const Icon(Icons.mic_off_outlined, size: 52),
-        const SizedBox(height: 14),
+        const SizedBox(height: AppSpacing.lg),
         Text(message, textAlign: TextAlign.center),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         FilledButton.tonal(onPressed: onClose, child: const Text('Close')),
       ],
     );
@@ -414,7 +420,7 @@ class _RoundControl extends StatelessWidget {
             )
           : null,
       iconSize: 28,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppSpacing.lg),
       icon: Icon(icon),
     );
   }

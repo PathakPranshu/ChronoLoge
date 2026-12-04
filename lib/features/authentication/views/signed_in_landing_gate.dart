@@ -14,6 +14,7 @@ import '../../today/viewmodels/today_view_model.dart';
 import '../../tracking/viewmodels/background_tracking_controller.dart';
 import '../viewmodels/authentication_view_model.dart';
 import 'location_access_page.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Offers cloud restore when a signed-in user has no diary on this phone.
 class SignedInLandingGate extends ConsumerStatefulWidget {
@@ -265,7 +266,7 @@ class _LandingLoadingPage extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               CircularProgressIndicator(),
-              SizedBox(height: 16),
+              SizedBox(height: AppSpacing.lg),
               Text('Checking for your diary...'),
             ],
           ),
@@ -307,7 +308,7 @@ class _RestoreLandingPage extends StatelessWidget {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(28),
+            padding: const EdgeInsets.all(AppSpacing.xxxl),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 440),
               child: Column(
@@ -328,13 +329,13 @@ class _RestoreLandingPage extends StatelessWidget {
                       color: colors.onPrimaryContainer,
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: AppSpacing.xxl),
                   Text(
                     cleanName.isEmpty ? 'Welcome' : 'Welcome, $cleanName',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.headlineMedium,
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: AppSpacing.md),
                   Text(
                     hasBackup
                         ? 'We found a cloud backup for this account.'
@@ -345,10 +346,10 @@ class _RestoreLandingPage extends StatelessWidget {
                     ),
                   ),
                   if (backup != null) ...[
-                    const SizedBox(height: 20),
+                    const SizedBox(height: AppSpacing.xl),
                     Card(
                       child: Padding(
-                        padding: const EdgeInsets.all(16),
+                        padding: const EdgeInsets.all(AppSpacing.lg),
                         child: Column(
                           children: [
                             _BackupDetail(
@@ -358,7 +359,7 @@ class _RestoreLandingPage extends StatelessWidget {
                                 backup!.createdAt,
                               ),
                             ),
-                            const SizedBox(height: 12),
+                            const SizedBox(height: AppSpacing.md),
                             _BackupDetail(
                               icon: Icons.photo_library_outlined,
                               label: backup!.mediaCount == 1
@@ -371,11 +372,11 @@ class _RestoreLandingPage extends StatelessWidget {
                     ),
                   ],
                   if (isRestoring) ...[
-                    const SizedBox(height: 22),
+                    const SizedBox(height: AppSpacing.xxl),
                     LinearProgressIndicator(
                       value: progress > 0 ? progress : null,
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppSpacing.sm),
                     Text(
                       progress > 0
                           ? 'Downloading your diary... ${(progress * 100).round()}%'
@@ -384,14 +385,14 @@ class _RestoreLandingPage extends StatelessWidget {
                     ),
                   ],
                   if (errorMessage != null) ...[
-                    const SizedBox(height: 18),
+                    const SizedBox(height: AppSpacing.xl),
                     Text(
                       errorMessage!,
                       textAlign: TextAlign.center,
                       style: TextStyle(color: colors.error),
                     ),
                   ],
-                  const SizedBox(height: 24),
+                  const SizedBox(height: AppSpacing.xxl),
                   if (hasBackup)
                     SizedBox(
                       width: double.infinity,
@@ -403,7 +404,7 @@ class _RestoreLandingPage extends StatelessWidget {
                         ),
                       ),
                     ),
-                  if (hasBackup) const SizedBox(height: 10),
+                  if (hasBackup) const SizedBox(height: AppSpacing.md),
                   SizedBox(
                     width: double.infinity,
                     child: hasBackup
@@ -416,7 +417,7 @@ class _RestoreLandingPage extends StatelessWidget {
                             child: const Text('Start a new diary'),
                           ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppSpacing.md),
                   TextButton(
                     onPressed: isRestoring ? null : onSignOut,
                     child: const Text('Use another account'),
@@ -451,7 +452,7 @@ class _BackupDetail extends StatelessWidget {
     return Row(
       children: [
         Icon(icon, size: 20),
-        const SizedBox(width: 10),
+        const SizedBox(width: AppSpacing.md),
         Expanded(child: Text(label)),
       ],
     );
@@ -477,14 +478,14 @@ class _LandingErrorPage extends StatelessWidget {
       body: SafeArea(
         child: Center(
           child: Padding(
-            padding: const EdgeInsets.all(28),
+            padding: const EdgeInsets.all(AppSpacing.xxxl),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Icon(Icons.cloud_off_outlined, size: 52),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: AppSpacing.lg),
                   Text(
                     isCloudFailure
                         ? 'Could not check for a cloud backup.'
@@ -492,13 +493,13 @@ class _LandingErrorPage extends StatelessWidget {
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppSpacing.sm),
                   if (onContinue != null)
                     const Text(
                       'You can continue and restore later from Settings.',
                       textAlign: TextAlign.center,
                     ),
-                  const SizedBox(height: 22),
+                  const SizedBox(height: AppSpacing.xxl),
                   FilledButton.icon(
                     onPressed: onRetry,
                     icon: const Icon(Icons.refresh_rounded),

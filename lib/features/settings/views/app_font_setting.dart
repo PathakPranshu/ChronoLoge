@@ -99,7 +99,12 @@ class _FontPickerState extends ConsumerState<_FontPicker> {
           children: [
             Text('App font', style: Theme.of(context).textTheme.titleLarge),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.md,
+                AppSpacing.lg,
+                AppSpacing.sm,
+              ),
               child: TextField(
                 decoration: const InputDecoration(
                   hintText: 'Find a font',

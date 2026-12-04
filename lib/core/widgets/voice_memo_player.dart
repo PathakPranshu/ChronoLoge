@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 
 import '../services/media_encryption_provider.dart';
 import '../utils/file_helpers.dart';
+import '../themes/app_tokens.dart';
 
 /// Plays one encrypted voice memo.
 ///
@@ -80,11 +81,16 @@ class _VoiceMemoPlayerState extends ConsumerState<VoiceMemoPlayer> {
   // A larger player used on Today, including seek and duration controls.
   Widget _buildDetailedPlayer(BuildContext context, bool isPlaying) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 16, 8),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.sm,
+        AppSpacing.sm,
+        AppSpacing.lg,
+        AppSpacing.sm,
+      ),
       child: Row(
         children: [
           _playButton(isPlaying),
-          const SizedBox(width: 8),
+          const SizedBox(width: AppSpacing.sm),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

@@ -7,6 +7,7 @@ import '../models/timeline_item.dart';
 import '../utils/display_helpers.dart';
 import 'journal_event_card.dart';
 import 'route_backdrop.dart';
+import '../themes/app_tokens.dart';
 
 /// Background check-ins at the same place add noise to a route. Keep the
 /// actual movement events and pinned personal moments, in their saved order.
@@ -90,7 +91,7 @@ class _DayRouteMapState extends State<DayRouteMap> {
     if (visible.isEmpty) {
       return Card(
         child: Padding(
-          padding: const EdgeInsets.all(30),
+          padding: const EdgeInsets.all(AppSpacing.xxxl),
           child: Column(
             children: [
               Icon(
@@ -98,12 +99,12 @@ class _DayRouteMapState extends State<DayRouteMap> {
                 size: 36,
                 color: colors.primary,
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.md),
               Text(
                 'No mapped locations yet',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: AppSpacing.xs),
               Text(
                 widget.currentLabel ?? 'This day has no saved coordinates.',
                 textAlign: TextAlign.center,
@@ -349,17 +350,17 @@ class _DayRouteMapState extends State<DayRouteMap> {
           ),
         ),
         if (stops.isNotEmpty) ...[
-          const SizedBox(height: 18),
+          const SizedBox(height: AppSpacing.xl),
           Text('Along the way', style: Theme.of(context).textTheme.titleLarge),
           if (points.length > 1)
             Text(
               'The dotted line connects recorded moments.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppSpacing.sm),
           for (final (index, item) in stops.indexed)
             Card(
-              margin: const EdgeInsets.only(bottom: 6),
+              margin: const EdgeInsets.only(bottom: AppSpacing.sm),
               child: ListTile(
                 selected: selected?.id == item.id,
                 selectedTileColor: colors.primaryContainer.withValues(
@@ -415,7 +416,7 @@ class _PointNumber extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     return Container(
       constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-      padding: const EdgeInsets.symmetric(horizontal: 5),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
       alignment: Alignment.center,
       width: 36,
       height: 36,

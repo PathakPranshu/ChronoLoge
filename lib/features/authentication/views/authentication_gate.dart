@@ -7,6 +7,7 @@ import '../../security/views/app_security_gate.dart';
 import '../viewmodels/authentication_view_model.dart';
 import 'authentication_page.dart';
 import 'signed_in_landing_gate.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Shows sign-in when logged out and the real app when logged in.
 class AuthenticationGate extends ConsumerWidget {
@@ -71,17 +72,17 @@ class _AuthenticationErrorPage extends StatelessWidget {
       body: SafeArea(
         child: Center(
           child: Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(AppSpacing.xxl),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Icon(Icons.cloud_off_outlined, size: 42),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.md),
                 const Text(
                   'Your account status could not be loaded.',
                   textAlign: TextAlign.center,
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: AppSpacing.lg),
                 FilledButton.icon(
                   onPressed: onRetry,
                   icon: const Icon(Icons.refresh_rounded),

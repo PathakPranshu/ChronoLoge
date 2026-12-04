@@ -207,15 +207,18 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     try {
       storedImages.addAll(await _copySnippetImages(current.dateKey, images));
       await _mediaEncryption.encryptFiles(voiceMemoLocations);
-      final locationSnapshotId = await _saveLocationSnapshot(
-        current,
-        occurredAt,
-        locationLabel,
-      );
-      final weatherSnapshotId = await _saveWeatherSnapshot(
-        current,
-        weatherLabel,
-      );
+      // A note moved to an earlier time gets the place and weather recorded
+      // then, not where the user is now.
+      final earlier =
+          DateTime.now().difference(occurredAt) >= const Duration(minutes: 1)
+          ? await _database.timelineContextAt(current.dateKey, occurredAt)
+          : null;
+      final locationSnapshotId = earlier != null
+          ? earlier.locationSnapshotId
+          : await _saveLocationSnapshot(current, occurredAt, locationLabel);
+      final weatherSnapshotId = earlier != null
+          ? earlier.weatherSnapshotId
+          : await _saveWeatherSnapshot(current, weatherLabel);
       await _database.addTimelineItem(
         current.dateKey,
         occurredAt: occurredAt,

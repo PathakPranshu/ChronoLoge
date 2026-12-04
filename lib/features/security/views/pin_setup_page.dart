@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app_lock_providers.dart';
 import 'pin_widgets.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Creates or replaces the four-digit PIN for one signed-in account.
 class PinSetupPage extends ConsumerStatefulWidget {
@@ -153,7 +154,12 @@ class _PinSetupPageState extends ConsumerState<PinSetupPage> {
         top: false,
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.xxl,
+              AppSpacing.xxl,
+              AppSpacing.xxl,
+              AppSpacing.xxxl,
+            ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Column(
@@ -163,7 +169,7 @@ class _PinSetupPageState extends ConsumerState<PinSetupPage> {
                     size: 52,
                     color: theme.colorScheme.primary,
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: AppSpacing.xl),
                   Text(
                     _confirming
                         ? 'Enter the same four digits again.'
@@ -171,7 +177,7 @@ class _PinSetupPageState extends ConsumerState<PinSetupPage> {
                     textAlign: TextAlign.center,
                     style: theme.textTheme.titleMedium,
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: AppSpacing.xxxl),
                   PinDots(filled: _input.length, hasError: _error != null),
                   SizedBox(
                     height: 52,
@@ -189,7 +195,7 @@ class _PinSetupPageState extends ConsumerState<PinSetupPage> {
                   ),
                   PinPad(onDigit: _addDigit, onBackspace: _removeDigit),
                   if (_confirming && _biometricsSupported) ...[
-                    const SizedBox(height: 18),
+                    const SizedBox(height: AppSpacing.xl),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       secondary: const Icon(Icons.fingerprint_rounded),
@@ -199,7 +205,7 @@ class _PinSetupPageState extends ConsumerState<PinSetupPage> {
                       onChanged: _saving ? null : _setBiometrics,
                     ),
                   ],
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppSpacing.md),
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(

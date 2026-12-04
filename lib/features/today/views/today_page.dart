@@ -4,20 +4,25 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../../../core/constants/media_constants.dart';
 import '../../../core/models/timeline_entry.dart';
 import '../../../core/models/timeline_item.dart';
 import '../../../core/services/background_location_service.dart';
 import '../../../core/services/neighbourhood.dart';
+import '../../../core/services/photo_cache.dart';
+import '../../../core/services/wikimedia_neighbourhood_lookup.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/utils/file_helpers.dart';
 import '../../../core/widgets/encrypted_media_image.dart';
 import '../../../core/widgets/journal_editor.dart';
 import '../../../core/widgets/mood_picker.dart';
 import '../../../core/widgets/journal_cover.dart';
+import '../../../core/widgets/app_layout.dart';
 import '../../../core/widgets/day_route_map.dart';
 import '../../../core/widgets/journal_event_card.dart';
+import '../../../core/widgets/place_photo_button.dart';
 import '../../../core/widgets/voice_memo_player.dart';
 import '../../entries/viewmodels/diary_view_model.dart';
 import '../../settings/models/app_settings.dart';
@@ -25,6 +30,7 @@ import '../../settings/viewmodels/settings_view_model.dart';
 import '../../tracking/viewmodels/background_tracking_controller.dart';
 import '../viewmodels/today_view_model.dart';
 import 'voice_memo_dialog.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// The main diary page for the current day.
 ///
@@ -205,6 +211,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
         timeFormat: timeFormat,
         locationLabel: today.locationLabel,
         weatherLabel: today.weatherLabel,
+        timeline: today.timelineItems,
       ),
     );
     if (draft == null || !mounted) return;
@@ -366,15 +373,13 @@ class _TodayContent extends StatelessWidget {
     final colors = theme.colorScheme;
 
     final heading = Padding(
-      padding: const EdgeInsets.only(bottom: 18),
+      padding: const EdgeInsets.only(bottom: AppSpacing.xl),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Expanded(
-                child: Text('Today', style: theme.textTheme.displaySmall),
-              ),
+              const Expanded(child: PageHeading('Today')),
               SegmentedButton<bool>(
                 showSelectedIcon: false,
                 style: const ButtonStyle(
@@ -391,7 +396,7 @@ class _TodayContent extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: AppSpacing.xs),
           Text(
             today.dateLabel,
             style: theme.textTheme.titleMedium?.copyWith(
@@ -411,14 +416,19 @@ class _TodayContent extends StatelessWidget {
       );
     }
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.xl,
+        AppSpacing.xl,
+        AppSpacing.xl,
+        100,
+      ),
       children: [
         heading,
         _LocationCover(
           today: today,
           use24Hour: timeFormat == TimeFormat.hour24,
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: AppSpacing.xxl),
         TextField(
           controller: titleController,
           style: theme.textTheme.headlineSmall,
@@ -430,19 +440,19 @@ class _TodayContent extends StatelessWidget {
           },
           decoration: const InputDecoration(hintText: 'Title'),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: AppSpacing.lg),
         JournalEditor(controller: textController, images: today.imageLocations),
-        const SizedBox(height: 12),
+        const SizedBox(height: AppSpacing.md),
         Row(
           children: [
             MoodPicker(selectedMood: today.mood, onSelected: onMoodSelected),
-            const SizedBox(width: 10),
+            const SizedBox(width: AppSpacing.md),
             IconButton.filledTonal(
               tooltip: 'Record voice memo',
               onPressed: onRecordVoiceMemo,
               icon: Icon(Icons.mic_none_rounded, color: colors.primary),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: AppSpacing.md),
             IconButton.filledTonal(
               tooltip: 'Add images',
               onPressed: today.isPickingImages ? null : onPickImages,
@@ -461,7 +471,7 @@ class _TodayContent extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: AppSpacing.sm),
         Align(
           alignment: Alignment.centerRight,
           child: AnimatedSwitcher(
@@ -476,14 +486,14 @@ class _TodayContent extends StatelessWidget {
           ),
         ),
         if (today.voiceMemoLocations.isNotEmpty) ...[
-          const SizedBox(height: 28),
+          const SizedBox(height: AppSpacing.xxxl),
           Text(
             'Voice memos',
             style: theme.textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.w600,
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: AppSpacing.md),
           for (
             var index = 0;
             index < today.voiceMemoLocations.length;
@@ -497,24 +507,25 @@ class _TodayContent extends StatelessWidget {
                   onDeleteVoiceMemo(today.voiceMemoLocations[index]),
             ),
             if (index != today.voiceMemoLocations.length - 1)
-              const SizedBox(height: 8),
+              const SizedBox(height: AppSpacing.sm),
           ],
         ],
         if (today.imageLocations.isNotEmpty) ...[
-          const SizedBox(height: 28),
+          const SizedBox(height: AppSpacing.xxxl),
           Text(
             'Photos',
             style: theme.textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.w600,
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: AppSpacing.md),
           SizedBox(
             height: 190,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: today.imageLocations.length,
-              separatorBuilder: (context, index) => const SizedBox(width: 12),
+              separatorBuilder: (context, index) =>
+                  const SizedBox(width: AppSpacing.md),
               itemBuilder: (context, index) => _DiaryImage(
                 imageLocation: today.imageLocations[index],
                 onDelete: () => onDeleteImage(today.imageLocations[index]),
@@ -599,7 +610,12 @@ class _AutomaticDayState extends State<_AutomaticDay>
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.xl,
+            AppSpacing.xl,
+            AppSpacing.xl,
+            0,
+          ),
           sliver: SliverList.list(
             children: [
               widget.heading,
@@ -624,12 +640,12 @@ class _AutomaticDayState extends State<_AutomaticDay>
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: AppSpacing.lg),
               JournalTabs(const [
                 (Icons.timeline_rounded, 'Timeline'),
                 (Icons.map_outlined, 'Map'),
               ], controller: _tabs),
-              const SizedBox(height: 14),
+              const SizedBox(height: AppSpacing.lg),
               Row(
                 children: [
                   Expanded(
@@ -653,8 +669,8 @@ class _AutomaticDayState extends State<_AutomaticDay>
                       ],
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          vertical: 12,
-                          horizontal: 4,
+                          vertical: AppSpacing.md,
+                          horizontal: AppSpacing.xs,
                         ),
                         child: Row(
                           children: [
@@ -675,7 +691,7 @@ class _AutomaticDayState extends State<_AutomaticDay>
                     ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: AppSpacing.sm),
               if (mapOpen)
                 DayRouteMap(
                   items: items,
@@ -703,7 +719,7 @@ class _AutomaticDayState extends State<_AutomaticDay>
               else if (filtered.isEmpty)
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(18),
+                    padding: const EdgeInsets.all(AppSpacing.xl),
                     child: Text(switch (_filter) {
                       _MomentFilter.all => 'Your first recorded moment will appear here. You can also add a note.',
                       _MomentFilter.places => 'No place changes recorded yet.',
@@ -716,7 +732,7 @@ class _AutomaticDayState extends State<_AutomaticDay>
         ),
         if (!mapOpen)
           SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
             sliver: SliverList.builder(
               itemCount: entries.length,
               itemBuilder: (_, index) {
@@ -819,10 +835,15 @@ class _AlwaysLocationBannerState extends ConsumerState<_AlwaysLocationBanner> {
         ? 'Permissions → Location → Allow all the time'
         : 'Location → Always';
     return Card(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: const EdgeInsets.only(bottom: AppSpacing.lg),
       color: colors.secondaryContainer,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 12, 8),
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.md,
+          AppSpacing.sm,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -832,7 +853,7 @@ class _AlwaysLocationBannerState extends ConsumerState<_AlwaysLocationBanner> {
                   Icons.location_on_outlined,
                   color: colors.onSecondaryContainer,
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: AppSpacing.md),
                 Expanded(
                   child: Text(
                     'Keep your diary recording',
@@ -844,14 +865,14 @@ class _AlwaysLocationBannerState extends ConsumerState<_AlwaysLocationBanner> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpacing.sm),
             Text(
               message,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: colors.onSecondaryContainer,
               ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: AppSpacing.xs),
             Text(
               'In app settings: $steps',
               style: theme.textTheme.bodySmall?.copyWith(
@@ -865,7 +886,7 @@ class _AlwaysLocationBannerState extends ConsumerState<_AlwaysLocationBanner> {
                   onPressed: () => setState(() => _dismissed = true),
                   child: const Text('Not now'),
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: AppSpacing.xs),
                 FilledButton.tonal(
                   onPressed: () => ref
                       .read(backgroundTrackingControllerProvider.notifier)
@@ -881,7 +902,7 @@ class _AlwaysLocationBannerState extends ConsumerState<_AlwaysLocationBanner> {
   }
 }
 
-class _LocationCover extends StatelessWidget {
+class _LocationCover extends ConsumerWidget {
   const _LocationCover({
     required this.today,
     required this.use24Hour,
@@ -891,34 +912,101 @@ class _LocationCover extends StatelessWidget {
   final bool use24Hour;
   final Widget? footer;
 
+  // A place closer than this to where the phone is counts as "here".
+  static const _herePlaceMetres = 500.0;
+
+  // The same name the timeline card shows, so the banner and the card share
+  // one saved Google photo.
+  static String _placeName(TimelineItem item) =>
+      item.neighbourhood?.name ?? item.locationLabel;
+
+  // Today's newest named place within reach of [from], or the newest named
+  // place at all when the phone's position is unknown. Departures name the
+  // place that was left, so they don't count.
+  static List<TimelineItem> _placesAt(
+    List<TimelineItem> timeline,
+    LatLng? from,
+  ) {
+    final named = timeline.reversed.where(
+      (item) =>
+          item.isAutomatic &&
+          item.eventType != 'departure' &&
+          _placeName(item).isNotEmpty &&
+          item.position != null,
+    );
+    final anchor = from ?? named.firstOrNull?.position;
+    if (anchor == null) return const [];
+    return [
+      for (final item in named)
+        if (const Distance().as(LengthUnit.Meter, anchor, item.position!) <=
+            _herePlaceMetres)
+          item,
+    ];
+  }
+
   @override
-  Widget build(BuildContext context) {
-    final last = today.latitude == null || today.longitude == null
-        ? today.timelineItems.reversed
-              .where(
-                (item) =>
-                    item.locationLabel.isNotEmpty && item.position != null,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final latitude = today.latitude;
+    final longitude = today.longitude;
+    final current = latitude == null || longitude == null
+        ? null
+        : LatLng(latitude, longitude);
+    final places = _placesAt(today.timelineItems, current);
+    final place = places.firstOrNull;
+
+    // The photo: Wikimedia's if any of these entries has one, otherwise the
+    // Google Maps photo already saved for (or loaded by) its card.
+    final wikimedia = places
+        .map((item) => item.neighbourhood?.photo)
+        .firstWhere((photo) => photo != null, orElse: () => null);
+    final googleItem = places.where((item) => item.showsPlacePhoto).firstOrNull;
+    final googlePhoto = wikimedia != null || googleItem == null
+        ? null
+        : ref
+              .watch(
+                placePhotoProvider((
+                  id: googleItem.id,
+                  name: _placeName(googleItem),
+                )),
               )
-              .firstOrNull
-        : null;
-    if (last == null) {
+              .value
+              ?.photo;
+
+    Widget cover(ImageProvider? background) {
+      if (current == null && place != null) {
+        final time = formatClockTime(place.occurredAt, use24Hour: use24Hour);
+        return JournalCover(
+          caption: 'Last recorded location',
+          title: _placeName(place),
+          detail: [
+            time,
+            if (place.weatherLabel.isNotEmpty) place.weatherLabel,
+          ].join(' · '),
+          detailIcon: Icons.schedule_rounded,
+          footer: footer,
+          background: background,
+        );
+      }
       return JournalCover(
         caption: 'Current location',
-        title: today.locationLabel,
+        // The named place you're at; the phone's own street name until the
+        // timeline has named somewhere nearby.
+        title: place == null ? today.locationLabel : _placeName(place),
         detail: today.weatherLabel,
         footer: footer,
+        background: background,
       );
     }
-    final time = formatClockTime(last.occurredAt, use24Hour: use24Hour);
-    return JournalCover(
-      caption: 'Last recorded location',
-      title: last.isNearby ? 'Near ${last.locationLabel}' : last.locationLabel,
-      detail: [
-        time,
-        if (last.weatherLabel.isNotEmpty) last.weatherLabel,
-      ].join(' · '),
-      detailIcon: Icons.schedule_rounded,
-      footer: footer,
+
+    if (wikimedia != null) {
+      return CachedPhoto(
+        url: Uri.parse(wikimedia.url),
+        headers: const {'User-Agent': WikimediaNeighbourhoodLookup.userAgent},
+        builder: (context, image) => cover(image),
+      );
+    }
+    return cover(
+      googlePhoto == null ? null : placePhotoImage(googlePhoto.image),
     );
   }
 }
@@ -929,10 +1017,14 @@ class _CoverStat extends StatelessWidget {
   final String text;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 4),
+    padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
     child: Row(
       mainAxisSize: MainAxisSize.min,
-      children: [Icon(icon), const SizedBox(width: 6), Text(text)],
+      children: [
+        Icon(icon),
+        const SizedBox(width: AppSpacing.sm),
+        Text(text),
+      ],
     ),
   );
 }
@@ -963,11 +1055,11 @@ class _HereSinceStatus extends StatelessWidget {
               '$clock';
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(62, 0, 20, 18),
+      padding: const EdgeInsets.fromLTRB(62, 0, AppSpacing.xl, AppSpacing.xl),
       child: Row(
         children: [
           Icon(Icons.schedule_rounded, size: 18, color: colors.primary),
-          const SizedBox(width: 8),
+          const SizedBox(width: AppSpacing.sm),
           Flexible(
             child: Text(
               'Here since $label',
@@ -1005,7 +1097,7 @@ class _TimelineContext extends StatelessWidget {
               textStyle: textStyle,
             ),
           if (locationLabel.isNotEmpty && weatherLabel.isNotEmpty)
-            const SizedBox(width: 14),
+            const SizedBox(width: AppSpacing.lg),
           if (weatherLabel.isNotEmpty)
             _TimelineContextRow(
               icon: Icons.cloud_outlined,
@@ -1036,7 +1128,7 @@ class _TimelineContextRow extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(icon, size: 16, color: color),
-        const SizedBox(width: 6),
+        const SizedBox(width: AppSpacing.sm),
         Text(label, maxLines: 1, style: textStyle),
       ],
     );
@@ -1120,6 +1212,7 @@ class _SnippetDialog extends StatefulWidget {
     required this.locationLabel,
     required this.weatherLabel,
     this.item,
+    this.timeline = const [],
   });
 
   final String dateKey;
@@ -1128,6 +1221,10 @@ class _SnippetDialog extends StatefulWidget {
   final String weatherLabel;
   final TimelineItem? item;
 
+  /// The day so far, used to show where the user was and the weather when a
+  /// new note is moved to an earlier time.
+  final List<TimelineItem> timeline;
+
   @override
   State<_SnippetDialog> createState() => _SnippetDialogState();
 }
@@ -1135,7 +1232,8 @@ class _SnippetDialog extends StatefulWidget {
 class _SnippetDialogState extends State<_SnippetDialog> {
   final ImagePicker _imagePicker = ImagePicker();
   late final TextEditingController _controller;
-  late final DateTime _occurredAt;
+  late DateTime _occurredAt;
+  late final DateTime _openedAt;
   late final List<String> _retainedImageLocations;
   final List<XFile> _newImages = [];
   late final List<String> _retainedVoiceMemoLocations;
@@ -1172,10 +1270,66 @@ class _SnippetDialogState extends State<_SnippetDialog> {
           ? item.userNote
           : item.text,
     );
-    _occurredAt = item?.occurredAt ?? DateTime.now();
+    _openedAt = DateTime.now();
+    _occurredAt = item?.occurredAt ?? _openedAt;
     _mood = item?.mood ?? '';
     _retainedImageLocations = [...?item?.imageLocations];
     _retainedVoiceMemoLocations = [...?item?.voiceMemoLocations];
+  }
+
+  // Only a new note's time can change: to any earlier time on the same day,
+  // never later than now.
+  bool get _canChangeTime => widget.item == null;
+
+  bool get _isEarlier => _openedAt.difference(_occurredAt).inMinutes >= 1;
+
+  Future<void> _pickTime() async {
+    final use24Hour = widget.timeFormat == TimeFormat.hour24;
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(_occurredAt),
+      helpText: 'When did this happen?',
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: use24Hour),
+        child: child!,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final day = DateTime.parse(widget.dateKey);
+    final chosen = DateTime(
+      day.year,
+      day.month,
+      day.day,
+      picked.hour,
+      picked.minute,
+    );
+    final now = DateTime.now();
+    if (chosen.isAfter(now)) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Pick a time up to now.')));
+      return;
+    }
+    setState(() => _occurredAt = chosen);
+  }
+
+  // Where the user was and the weather at the chosen time, from the day's
+  // timeline; the current values while the note is for now.
+  ({String location, String weather}) get _contextAtTime {
+    if (!_isEarlier) {
+      return (location: widget.locationLabel, weather: widget.weatherLabel);
+    }
+    final before = widget.timeline
+        .where((item) => !item.occurredAt.isAfter(_occurredAt))
+        .toList()
+        .reversed;
+    String latest(String Function(TimelineItem item) label) => before
+        .map(label)
+        .firstWhere((text) => text.isNotEmpty, orElse: () => '');
+    return (
+      location: latest((item) => item.locationLabel),
+      weather: latest((item) => item.weatherLabel),
+    );
   }
 
   @override
@@ -1195,12 +1349,20 @@ class _SnippetDialogState extends State<_SnippetDialog> {
         if (!didPop) unawaited(_discard());
       },
       child: Dialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        insetPadding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg,
+          vertical: AppSpacing.md,
+        ),
         clipBehavior: Clip.antiAlias,
         child: SizedBox(
           width: 430,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.xl,
+              AppSpacing.lg,
+              AppSpacing.xl,
+              AppSpacing.lg,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1212,7 +1374,7 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                       foregroundColor: colors.onPrimaryContainer,
                       child: const Icon(Icons.edit_note_rounded),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: AppSpacing.md),
                     Expanded(
                       child: Text(
                         widget.item == null ||
@@ -1230,55 +1392,73 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: AppSpacing.lg),
                 DecoratedBox(
                   decoration: BoxDecoration(
                     color: colors.surfaceContainerHighest,
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(AppSpacing.md),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Wrap(
-                          spacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.schedule_rounded,
-                              size: 16,
-                              color: colors.primary,
+                        // Tapping the time of a new note moves it earlier.
+                        InkWell(
+                          onTap: _canChangeTime ? _pickTime : null,
+                          borderRadius: BorderRadius.circular(AppRadius.sm),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: AppSpacing.xs,
                             ),
-                            Text(
-                              formatClockTime(
-                                _occurredAt,
-                                use24Hour:
-                                    widget.timeFormat == TimeFormat.hour24,
-                              ),
-                              style: theme.textTheme.labelLarge,
+                            child: Wrap(
+                              spacing: AppSpacing.sm,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.schedule_rounded,
+                                  size: 16,
+                                  color: colors.primary,
+                                ),
+                                Text(
+                                  formatClockTime(
+                                    _occurredAt,
+                                    use24Hour:
+                                        widget.timeFormat == TimeFormat.hour24,
+                                  ),
+                                  style: theme.textTheme.labelLarge,
+                                ),
+                                Text(
+                                  formatFriendlyDate(
+                                    DateTime.parse(widget.dateKey),
+                                  ),
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                                if (_canChangeTime)
+                                  Text(
+                                    _isEarlier ? 'Change' : 'Change time',
+                                    style: theme.textTheme.labelLarge?.copyWith(
+                                      color: colors.primary,
+                                    ),
+                                  ),
+                              ],
                             ),
-                            Text(
-                              formatFriendlyDate(
-                                DateTime.parse(widget.dateKey),
-                              ),
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          ],
+                          ),
                         ),
-                        if (widget.locationLabel.isNotEmpty ||
-                            widget.weatherLabel.isNotEmpty) ...[
-                          const SizedBox(height: 8),
+                        if (_contextAtTime
+                            case (:final location, :final weather)
+                            when location.isNotEmpty || weather.isNotEmpty) ...[
+                          const SizedBox(height: AppSpacing.sm),
                           _TimelineContext(
-                            locationLabel: widget.locationLabel,
-                            weatherLabel: widget.weatherLabel,
+                            locationLabel: location,
+                            weatherLabel: weather,
                           ),
                         ],
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: AppSpacing.lg),
                 TextField(
                   controller: _controller,
                   autofocus: widget.item == null,
@@ -1290,7 +1470,7 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                     hintText: 'What do you want to remember?',
                     filled: true,
                     fillColor: colors.surfaceContainerLow,
-                    contentPadding: const EdgeInsets.all(16),
+                    contentPadding: const EdgeInsets.all(AppSpacing.lg),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(20),
                       borderSide: BorderSide.none,
@@ -1301,20 +1481,20 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.md),
                 Row(
                   children: [
                     MoodPicker(
                       selectedMood: _mood,
                       onSelected: (mood) => setState(() => _mood = mood),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: AppSpacing.md),
                     IconButton.filledTonal(
                       tooltip: 'Record voice memo',
                       onPressed: _isClosing ? null : _recordVoiceMemo,
                       icon: Icon(Icons.mic_none_rounded, color: colors.primary),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: AppSpacing.md),
                     IconButton.filledTonal(
                       tooltip: 'Add images',
                       onPressed: _isClosing ? null : _pickImages,
@@ -1326,10 +1506,10 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                   ],
                 ),
                 if (_hasAttachments) ...[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppSpacing.sm),
                   _buildAttachments(),
                 ],
-                const SizedBox(height: 18),
+                const SizedBox(height: AppSpacing.xl),
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton(
@@ -1361,7 +1541,8 @@ class _SnippetDialogState extends State<_SnippetDialog> {
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: imageCount,
-                separatorBuilder: (context, index) => const SizedBox(width: 8),
+                separatorBuilder: (context, index) =>
+                    const SizedBox(width: AppSpacing.sm),
                 itemBuilder: (context, index) {
                   final isRetained = index < _retainedImageLocations.length;
                   final filePath = isRetained
@@ -1407,7 +1588,8 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                 },
               ),
             ),
-          if (imageCount > 0 && voiceMemoCount > 0) const SizedBox(height: 8),
+          if (imageCount > 0 && voiceMemoCount > 0)
+            const SizedBox(height: AppSpacing.sm),
           if (voiceMemoCount > 0)
             Wrap(
               spacing: 6,
@@ -1544,14 +1726,14 @@ class _TodayError extends StatelessWidget {
   Widget build(BuildContext context) {
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(AppSpacing.xxl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Icon(Icons.error_outline, size: 40),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppSpacing.md),
             const Text('Today could not be loaded.'),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppSpacing.md),
             FilledButton.tonal(onPressed: onRetry, child: const Text('Retry')),
           ],
         ),

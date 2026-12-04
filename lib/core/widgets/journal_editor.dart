@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' as q;
 
 import 'encrypted_media_image.dart';
+import '../themes/app_tokens.dart';
 
 class JournalController extends q.QuillController {
   JournalController()
@@ -102,7 +103,7 @@ class _JournalEditorState extends State<JournalEditor> {
             Flexible(
               child: GridView.builder(
                 shrinkWrap: true,
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(AppSpacing.lg),
                 gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                   maxCrossAxisExtent: 150,
                   crossAxisSpacing: 8,
@@ -180,8 +181,8 @@ class _JournalEditorState extends State<JournalEditor> {
                     ],
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
+                        horizontal: AppSpacing.lg,
+                        vertical: AppSpacing.md,
                       ),
                       child: Text(
                         switch (font) {
@@ -238,7 +239,7 @@ class _JournalEditorState extends State<JournalEditor> {
             config: q.QuillEditorConfig(
               scrollable: false,
               minHeight: 175,
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(AppSpacing.xl),
               placeholder: 'Write about your day…',
               embedBuilders: [_PhotoBuilder(widget.images)],
             ),
@@ -261,7 +262,7 @@ class _PhotoBuilder extends q.EmbedBuilder {
       return const Icon(Icons.image_not_supported_outlined);
     }
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
         child: ConstrainedBox(

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/backup/cloud_backup_service.dart';
@@ -68,7 +70,11 @@ class CloudBackupViewModel extends AsyncNotifier<CloudBackupState> {
   @override
   Future<CloudBackupState> build() async {
     try {
-      final backup = await _service.getLatestBackup();
+      // Firebase Storage retries for minutes on a bad connection; don't
+      // leave the backup card loading that long.
+      final backup = await _service.getLatestBackup().timeout(
+        const Duration(seconds: 15),
+      );
       return CloudBackupState(
         lastBackup: backup?.createdAt,
         mediaCount: backup?.mediaCount ?? 0,
@@ -168,6 +174,9 @@ class CloudBackupViewModel extends AsyncNotifier<CloudBackupState> {
   }
 
   String _friendlyError(Object error) {
+    if (error is TimeoutException) {
+      return 'Could not reach cloud backups. Check your connection.';
+    }
     final text = error.toString();
     return text
         .replaceFirst('StateError: ', '')

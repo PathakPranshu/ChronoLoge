@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../app_lock_providers.dart';
 import 'pin_setup_page.dart';
 import 'unlock_page.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Places PIN and biometric security between Firebase login and the diary UI.
 class AppSecurityGate extends ConsumerStatefulWidget {
@@ -57,17 +58,17 @@ class _AppSecurityGateState extends ConsumerState<AppSecurityGate> {
             body: SafeArea(
               child: Center(
                 child: Padding(
-                  padding: const EdgeInsets.all(24),
+                  padding: const EdgeInsets.all(AppSpacing.xxl),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Icon(Icons.lock_reset_rounded, size: 48),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: AppSpacing.lg),
                       const Text(
                         'The app lock could not be opened on this device.',
                         textAlign: TextAlign.center,
                       ),
-                      const SizedBox(height: 18),
+                      const SizedBox(height: AppSpacing.xl),
                       FilledButton.icon(
                         onPressed: () => setState(() => _hasPin = _loadPin()),
                         icon: const Icon(Icons.refresh_rounded),

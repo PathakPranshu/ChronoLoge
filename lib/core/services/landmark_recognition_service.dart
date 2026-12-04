@@ -8,6 +8,7 @@ import '../database/settings_database.dart';
 import '../database/tracking_database.dart';
 import 'diagnostic_log_service.dart';
 import 'neighbourhood.dart';
+import 'place_naming_service.dart';
 import 'wikimedia_neighbourhood_lookup.dart';
 
 final landmarkRecognitionServiceProvider = Provider((ref) {
@@ -26,6 +27,7 @@ class LandmarkRecognitionService {
   final TrackingDatabase _tracking;
   final SettingsDatabase _settings;
   static const _lookup = WikimediaNeighbourhoodLookup();
+  static const _naming = PlaceNamingService();
 
   Future<bool> isEnabled() async =>
       await _settings.getSetting(DiarySettingsKeys.landmarkRecognition) ==
@@ -49,15 +51,26 @@ class LandmarkRecognitionService {
     final visits = await _tracking.getVisitsWithoutNeighbourhood(date);
     for (var start = 0; start < visits.length; start += 2) {
       await Future.wait([
-        for (final visit in visits.skip(start).take(2))
-          nameVisit(
-            visit[VisitsTable.id]! as int,
-            latitude: (visit[VisitsTable.latitude]! as num).toDouble(),
-            longitude: (visit[VisitsTable.longitude]! as num).toDouble(),
-            knownLandmark: visit[VisitsTable.landmarkName] as String?,
-          ),
+        for (final visit in visits.skip(start).take(2)) _retryVisit(visit),
       ]);
     }
+  }
+
+  // A visit's centre averages its stationary fixes, so it is precise enough
+  // to name the business or landmark when an earlier lookup failed.
+  static const _visitCentreAccuracyMetres = 30.0;
+
+  Future<bool> _retryVisit(Map<String, Object?> visit) {
+    final latitude = (visit[VisitsTable.latitude]! as num).toDouble();
+    final longitude = (visit[VisitsTable.longitude]! as num).toDouble();
+    return nameVisit(
+      visit[VisitsTable.id]! as int,
+      latitude: latitude,
+      longitude: longitude,
+      accuracyMetres: _visitCentreAccuracyMetres,
+      stayCentre: (latitude: latitude, longitude: longitude),
+      knownLandmark: visit[VisitsTable.landmarkName] as String?,
+    );
   }
 
   // A stationary fix can name a nearby place without claiming a visit.
@@ -161,6 +174,10 @@ class LandmarkRecognitionService {
     }
 
     if (accuracyMetres != null && (stayCentre != null || isNearby)) {
+      // Google Places knows shops, cafés, schools, malls and government
+      // buildings; Wikidata only knows notable landmarks.
+      final named = await _namedByGoogle(latitude, longitude, accuracyMetres);
+      if (named != null) return named;
       try {
         final landmark = await _lookup.findLandmark(
           latitude: latitude,
@@ -175,9 +192,11 @@ class LandmarkRecognitionService {
       } catch (error) {
         await DiagnosticLogService.record(
           'neighbourhoods',
-          'Landmark lookup unavailable (${error.runtimeType})',
+          'Landmark lookup unavailable (${error.runtimeType}); will retry',
         );
-        if (onlyLandmark) rethrow;
+        // Saving the city now would stop this stop from ever being looked up
+        // again, so leave it unnamed and let the next refresh retry it.
+        rethrow;
       }
     }
     if (onlyLandmark) return null;
@@ -219,6 +238,42 @@ class LandmarkRecognitionService {
     return fallback == null || isNearby
         ? null
         : Neighbourhood(name: fallback.name, level: fallback.level);
+  }
+
+  // Names the stop with Google Places, then adds Wikimedia's free description
+  // and photo when the place is a notable landmark.
+  Future<Neighbourhood?> _namedByGoogle(
+    double latitude,
+    double longitude,
+    double accuracyMetres,
+  ) async {
+    final place = await _naming.identify(
+      latitude: latitude,
+      longitude: longitude,
+      accuracyMetres: accuracyMetres,
+    );
+    if (place == null) return null;
+    Neighbourhood? details;
+    try {
+      final item = await _lookup.findNamedPlace(
+        name: place.name,
+        level: NeighbourhoodLevel.landmark,
+        latitude: latitude,
+        longitude: longitude,
+      );
+      if (item != null) {
+        details = await _profile(item, NeighbourhoodLevel.landmark);
+      }
+    } catch (_) {
+      // The Google name is enough on its own.
+    }
+    final description = details?.description ?? '';
+    return Neighbourhood(
+      name: place.name,
+      level: NeighbourhoodLevel.landmark,
+      description: description.isNotEmpty ? description : place.typeLabel ?? '',
+      photo: details?.photo,
+    );
   }
 
   Future<Placemark?> _placemark(double latitude, double longitude) async {

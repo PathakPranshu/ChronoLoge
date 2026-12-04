@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../themes/app_tokens.dart';
+
 /// The cover of a diary day. The engraved compass is decorative and works offline.
 class JournalCover extends StatelessWidget {
   const JournalCover({
@@ -10,6 +12,7 @@ class JournalCover extends StatelessWidget {
     this.detail,
     this.detailIcon = Icons.cloud_outlined,
     this.footer,
+    this.background,
     super.key,
   });
 
@@ -18,6 +21,9 @@ class JournalCover extends StatelessWidget {
   final String? detail;
   final IconData detailIcon;
   final Widget? footer;
+
+  /// A photo of the place behind the text; the engraved compass otherwise.
+  final ImageProvider? background;
 
   @override
   Widget build(BuildContext context) {
@@ -32,11 +38,38 @@ class JournalCover extends StatelessWidget {
         color: ink,
         child: Stack(
           children: [
-            const Positioned.fill(
-              child: CustomPaint(painter: _AtlasEngraving()),
-            ),
+            if (background case final image?) ...[
+              Positioned.fill(
+                child: Image(
+                  image: ResizeImage(image, width: 900),
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) =>
+                      const CustomPaint(painter: _AtlasEngraving()),
+                ),
+              ),
+              // Darkens the photo so the white text stays readable.
+              const Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0x8c000000), Color(0xcc000000)],
+                    ),
+                  ),
+                ),
+              ),
+            ] else
+              const Positioned.fill(
+                child: CustomPaint(painter: _AtlasEngraving()),
+              ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 15),
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.xl,
+                AppSpacing.xl,
+                AppSpacing.xl,
+                AppSpacing.lg,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -48,7 +81,7 @@ class JournalCover extends StatelessWidget {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppSpacing.sm),
                   Padding(
                     padding: const EdgeInsets.only(right: 62),
                     child: Text(
@@ -62,7 +95,7 @@ class JournalCover extends StatelessWidget {
                     ),
                   ),
                   if (detail case final text? when text.isNotEmpty) ...[
-                    const SizedBox(height: 11),
+                    const SizedBox(height: AppSpacing.md),
                     Row(
                       children: [
                         Icon(
@@ -70,7 +103,7 @@ class JournalCover extends StatelessWidget {
                           size: 17,
                           color: const Color(0xffdeebe2),
                         ),
-                        const SizedBox(width: 7),
+                        const SizedBox(width: AppSpacing.sm),
                         Expanded(
                           child: Text(
                             text,
@@ -83,9 +116,9 @@ class JournalCover extends StatelessWidget {
                     ),
                   ],
                   if (footer != null) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppSpacing.lg),
                     const Divider(color: Colors.white24),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: AppSpacing.sm),
                     DefaultTextStyle(
                       style: theme.textTheme.labelLarge!.copyWith(
                         color: Colors.white,
@@ -185,7 +218,7 @@ class JournalTabs extends StatelessWidget implements PreferredSizeWidget {
       ),
       child: TabBar(
         controller: controller,
-        padding: const EdgeInsets.all(4),
+        padding: const EdgeInsets.all(AppSpacing.xs),
         dividerHeight: 0,
         indicatorSize: TabBarIndicatorSize.tab,
         indicator: BoxDecoration(
@@ -199,7 +232,7 @@ class JournalTabs extends StatelessWidget implements PreferredSizeWidget {
             ),
           ],
         ),
-        labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+        labelPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxs),
         labelColor: colors.primary,
         unselectedLabelColor: colors.onSurfaceVariant,
         tabs: [
@@ -210,7 +243,7 @@ class JournalTabs extends StatelessWidget implements PreferredSizeWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Icon(icon, size: 18),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: AppSpacing.sm),
                   Flexible(child: Text(label, overflow: TextOverflow.ellipsis)),
                 ],
               ),

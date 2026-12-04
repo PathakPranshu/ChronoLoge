@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../core/themes/app_tokens.dart';
+
 /// The four dots that show how many PIN digits have been entered.
 class PinDots extends StatelessWidget {
   const PinDots({required this.filled, this.hasError = false, super.key});
@@ -19,7 +21,7 @@ class PinDots extends StatelessWidget {
           duration: const Duration(milliseconds: 140),
           width: 18,
           height: 18,
-          margin: const EdgeInsets.symmetric(horizontal: 8),
+          margin: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: isFilled
@@ -59,7 +61,7 @@ class PinPad extends StatelessWidget {
           [7, 8, 9],
         ]) ...[
           _NumberRow(numbers: row, onDigit: onDigit),
-          const SizedBox(height: 10),
+          const SizedBox(height: AppSpacing.md),
         ],
         Row(
           children: [
@@ -69,9 +71,9 @@ class PinPad extends StatelessWidget {
                 icon: Icons.fingerprint_rounded,
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: AppSpacing.md),
             Expanded(child: _NumberButton(number: 0, onDigit: onDigit)),
-            const SizedBox(width: 10),
+            const SizedBox(width: AppSpacing.md),
             Expanded(
               child: _PinActionButton(
                 onPressed: onBackspace,
@@ -117,7 +119,7 @@ class _NumberRow extends StatelessWidget {
           Expanded(
             child: _NumberButton(number: numbers[index], onDigit: onDigit),
           ),
-          if (index < numbers.length - 1) const SizedBox(width: 10),
+          if (index < numbers.length - 1) const SizedBox(width: AppSpacing.md),
         ],
       ],
     );

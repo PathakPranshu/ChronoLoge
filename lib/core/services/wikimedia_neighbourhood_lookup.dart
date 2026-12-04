@@ -32,6 +32,24 @@ class WikimediaNeighbourhoodLookup {
     'Q16970', // Church building
     'Q16560', // Palace
     'Q2114972', // Presidential palace
+    // Notable buildings and venues; IDs checked against Wikidata.
+    'Q30124446', // Legislative building (e.g. Vidhana Soudha)
+    'Q16831714', // Government building
+    'Q41176', // Building
+    'Q24398318', // Religious building
+    'Q44539', // Temple
+    'Q842402', // Hindu temple
+    'Q32815', // Mosque
+    'Q3914', // School
+    'Q3918', // University
+    'Q11315', // Shopping center
+    'Q483110', // Stadium
+    'Q16917', // Hospital
+    'Q22698', // Park
+    'Q43501', // Zoo
+    'Q1248784', // Airport
+    'Q55488', // Railway station
+    'Q1007870', // Art gallery
   };
 
   static const _neighbourhoodTypes = {'Q123705', 'Q253019', 'Q755574'};

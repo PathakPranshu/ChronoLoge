@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/diary_database.dart';
+import '../../../core/themes/app_tokens.dart';
+import '../../../core/widgets/app_layout.dart';
 import '../../../core/widgets/diary_entry_tile.dart';
 import '../../../core/widgets/journal_cover.dart';
 import '../viewmodels/entries_view_model.dart';
@@ -22,18 +24,18 @@ class EntriesPage extends ConsumerWidget {
       length: 2,
       child: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.xl,
+            AppSpacing.xl,
+            AppSpacing.xl,
+            0,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Entries',
-                      style: Theme.of(context).textTheme.displaySmall,
-                    ),
-                  ),
+                  const Expanded(child: PageHeading('Entries')),
                   IconButton(
                     tooltip: 'Trash',
                     onPressed: () => _openTrash(context, ref),
@@ -41,12 +43,12 @@ class EntriesPage extends ConsumerWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: AppSpacing.lg),
               const JournalTabs([
                 (Icons.calendar_month_outlined, 'Calendar'),
                 (Icons.view_list_outlined, 'List'),
               ]),
-              const SizedBox(height: 14),
+              const SizedBox(height: AppSpacing.lg),
               Expanded(
                 child: entries.when(
                   loading: () =>
@@ -90,7 +92,7 @@ class _CalendarView extends ConsumerWidget {
       onRefresh: () => ref.read(entriesViewModelProvider.notifier).refresh(),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(bottom: 20),
+        padding: const EdgeInsets.only(bottom: AppSpacing.xl),
         children: [
           JournalCover(
             caption: 'Diary calendar',
@@ -124,7 +126,7 @@ class _CalendarView extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: AppSpacing.md),
           Row(
             children: [
               for (final weekday in _weekdays)
@@ -139,7 +141,7 @@ class _CalendarView extends ConsumerWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppSpacing.sm),
           GridView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -168,12 +170,12 @@ class _CalendarView extends ConsumerWidget {
             },
           ),
           if (entries.monthDays.any((day) => day['entry'] != null)) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: AppSpacing.xl),
             Text(
               'Latest this month',
               style: Theme.of(context).textTheme.titleLarge,
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: AppSpacing.md),
             for (final entry
                 in entries.monthDays.reversed
                     .map((day) => day['entry'])
@@ -238,7 +240,7 @@ class _CalendarDay extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(AppSpacing.xs),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -266,7 +268,7 @@ class _CalendarDay extends StatelessWidget {
                         : FontWeight.w400,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: AppSpacing.xs),
                 SizedBox(
                   width: 5,
                   height: 5,
@@ -303,7 +305,7 @@ class _EntriesList extends ConsumerWidget {
           children: const [
             SizedBox(height: 180),
             Icon(Icons.menu_book_outlined, size: 42),
-            SizedBox(height: 12),
+            SizedBox(height: AppSpacing.md),
             Text(
               'Your diary entries will appear here.',
               textAlign: TextAlign.center,
@@ -317,7 +319,7 @@ class _EntriesList extends ConsumerWidget {
       onRefresh: () => ref.read(entriesViewModelProvider.notifier).refresh(),
       child: ListView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(bottom: 20),
+        padding: const EdgeInsets.only(bottom: AppSpacing.xl),
         itemCount: entries.length,
         itemBuilder: (context, index) {
           final entry = entries[index];

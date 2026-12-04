@@ -11,6 +11,7 @@ import '../../../core/widgets/voice_memo_player.dart';
 import '../../today/views/voice_memo_dialog.dart';
 import '../../today/viewmodels/today_view_model.dart';
 import '../viewmodels/diary_entry_view_model.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Edits the manual summary for one date.
 ///
@@ -95,7 +96,12 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
           ? null
           : SafeArea(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.xl,
+                  AppSpacing.sm,
+                  AppSpacing.xl,
+                  AppSpacing.md,
+                ),
                 child: SizedBox(
                   height: 72,
                   child: Center(
@@ -108,7 +114,7 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
                           ? null
                           : _save,
                       iconSize: 32,
-                      padding: const EdgeInsets.all(18),
+                      padding: const EdgeInsets.all(AppSpacing.xl),
                       icon: entryValue.isSaving
                           ? const SizedBox.square(
                               dimension: 28,
@@ -251,7 +257,12 @@ class _EntryEditor extends StatelessWidget {
     final colors = theme.colorScheme;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.xl,
+        AppSpacing.md,
+        AppSpacing.xl,
+        AppSpacing.xxxl,
+      ),
       children: [
         if (onGenerateSummary != null) ...[
           Align(
@@ -271,7 +282,7 @@ class _EntryEditor extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: AppSpacing.md),
         ],
         TextField(
           controller: titleController,
@@ -280,23 +291,23 @@ class _EntryEditor extends StatelessWidget {
           textCapitalization: TextCapitalization.sentences,
           decoration: const InputDecoration(hintText: 'Title'),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: AppSpacing.xl),
         JournalEditor(
           controller: textController,
           images: entry.imageLocations,
           readOnly: isGeneratingSummary,
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         Row(
           children: [
             MoodPicker(selectedMood: entry.mood, onSelected: onMoodSelected),
-            const SizedBox(width: 10),
+            const SizedBox(width: AppSpacing.md),
             IconButton.filledTonal(
               tooltip: 'Record voice memo',
               onPressed: entry.isAddingMedia ? null : onRecordVoiceMemo,
               icon: Icon(Icons.mic_none_rounded, color: colors.primary),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: AppSpacing.md),
             IconButton.filledTonal(
               tooltip: 'Add images',
               onPressed:
@@ -319,9 +330,9 @@ class _EntryEditor extends StatelessWidget {
           ],
         ),
         if (entry.voiceMemoLocations.isNotEmpty) ...[
-          const SizedBox(height: 24),
+          const SizedBox(height: AppSpacing.xxl),
           Text('Voice memos', style: theme.textTheme.titleMedium),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppSpacing.sm),
           for (
             var index = 0;
             index < entry.voiceMemoLocations.length;
@@ -332,19 +343,20 @@ class _EntryEditor extends StatelessWidget {
               memoNumber: index + 1,
             ),
             if (index != entry.voiceMemoLocations.length - 1)
-              const SizedBox(height: 8),
+              const SizedBox(height: AppSpacing.sm),
           ],
         ],
         if (entry.imageLocations.isNotEmpty) ...[
-          const SizedBox(height: 24),
+          const SizedBox(height: AppSpacing.xxl),
           Text('Photos', style: theme.textTheme.titleMedium),
-          const SizedBox(height: 10),
+          const SizedBox(height: AppSpacing.md),
           SizedBox(
             height: 170,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: entry.imageLocations.length,
-              separatorBuilder: (context, index) => const SizedBox(width: 10),
+              separatorBuilder: (context, index) =>
+                  const SizedBox(width: AppSpacing.md),
               itemBuilder: (context, index) => ClipRRect(
                 borderRadius: BorderRadius.circular(20),
                 child: SizedBox(

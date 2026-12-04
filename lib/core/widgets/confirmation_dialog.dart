@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../themes/app_tokens.dart';
+
 /// Shows the app's compact confirmation popup and returns true when accepted.
 Future<bool> showConfirmationDialog(
   BuildContext context, {
@@ -46,7 +48,12 @@ class _ConfirmationDialog extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 360),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.xl,
+            AppSpacing.xl,
+            AppSpacing.xl,
+            AppSpacing.lg,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -54,7 +61,7 @@ class _ConfirmationDialog extends StatelessWidget {
               Row(
                 children: [
                   Icon(icon, color: actionColor),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: AppSpacing.md),
                   Expanded(
                     child: Text(
                       title,
@@ -63,9 +70,9 @@ class _ConfirmationDialog extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.md),
               Text(message),
-              const SizedBox(height: 18),
+              const SizedBox(height: AppSpacing.xl),
               OverflowBar(
                 alignment: MainAxisAlignment.end,
                 spacing: 8,

@@ -13,6 +13,7 @@ import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
 import '../viewmodels/diary_view_model.dart';
 import 'diary_entry_page.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Shows a saved day using separate Timeline and Summary tabs.
 class DiaryViewPage extends ConsumerWidget {
@@ -49,7 +50,12 @@ class DiaryViewPage extends ConsumerWidget {
           bottom: const PreferredSize(
             preferredSize: Size.fromHeight(60),
             child: Padding(
-              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.xl,
+                0,
+                AppSpacing.xl,
+                AppSpacing.sm,
+              ),
               child: JournalTabs([
                 (Icons.timeline_rounded, 'Timeline'),
                 (Icons.notes_rounded, 'Summary'),
@@ -119,11 +125,11 @@ class _DiaryTimeline extends ConsumerWidget {
                 ref.read(diaryViewModelProvider(dateKey).notifier).refresh(),
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(24),
+              padding: const EdgeInsets.all(AppSpacing.xxl),
               children: const [
                 SizedBox(height: 160),
                 Icon(Icons.timeline_rounded, size: 42),
-                SizedBox(height: 12),
+                SizedBox(height: AppSpacing.md),
                 Text(
                   'No timeline data was collected for this day.',
                   textAlign: TextAlign.center,
@@ -143,12 +149,17 @@ class _DiaryTimeline extends ConsumerWidget {
               ref.read(diaryViewModelProvider(dateKey).notifier).refresh(),
           child: ListView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.xl,
+              AppSpacing.xl,
+              AppSpacing.xl,
+              AppSpacing.xxxl,
+            ),
             itemCount: entries.length + 1,
             itemBuilder: (context, index) {
               if (index == 0) {
                 return Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
+                  padding: const EdgeInsets.only(bottom: AppSpacing.lg),
                   child: Row(
                     children: [
                       Expanded(
@@ -239,13 +250,18 @@ class _SavedDayMap extends ConsumerWidget {
             ),
           ),
           data: (data) => ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.xl,
+              AppSpacing.sm,
+              AppSpacing.xl,
+              AppSpacing.xxxl,
+            ),
             children: [
               Text(
                 formatFriendlyDate(DateTime.parse(dateKey)),
                 style: Theme.of(context).textTheme.titleLarge,
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: AppSpacing.lg),
               DayRouteMap(
                 items: data.timelineItems,
                 use24Hour: use24Hour,

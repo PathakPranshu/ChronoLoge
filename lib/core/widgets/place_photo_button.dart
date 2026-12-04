@@ -1,18 +1,40 @@
 import 'dart:async';
+import 'dart:io';
 
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../features/settings/viewmodels/settings_view_model.dart';
 import '../services/place_photo_service.dart';
+import '../themes/app_tokens.dart';
 
-/// Opens a venue preview from either timeline without loading photos in advance.
-class PlacePhotoButton extends ConsumerWidget {
-  const PlacePhotoButton({required this.timelineItemId, super.key});
+// The card's photo from the phone, or one Google lookup the first time ever,
+// which is then saved; kept in memory for the session as well. Shared by the
+// timeline cards and the Today banner, keyed by card ID and place name.
+final placePhotoProvider =
+    FutureProvider.family<PlacePhotoResult, ({int id, String? name})>(
+      (ref, card) => ref
+          .read(placePhotoServiceProvider)
+          .loadCached(card.id, placeName: card.name),
+    );
+
+// Saved photos are files on the phone; others still come from the web.
+ImageProvider placePhotoImage(Uri uri) => uri.scheme == 'file'
+    ? FileImage(File.fromUri(uri))
+    : NetworkImage(uri.toString());
+
+/// Loads the Google Maps photo of the place on its own and shows it at the top
+/// of the card, like a Wikimedia photo. If no photo can be found, the card
+/// simply has none: there is no button and nothing to choose.
+class PlacePhoto extends ConsumerWidget {
+  const PlacePhoto({required this.timelineItemId, this.placeName, super.key});
 
   final int timelineItemId;
+
+  /// The name on the card, e.g. "Vidhana Soudha", searched near the stop when
+  /// the exact venue can't be matched from the location alone.
+  final String? placeName;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -22,39 +44,100 @@ class PlacePhotoButton extends ConsumerWidget {
       ),
     );
     if (!enabled) return const SizedBox.shrink();
-    return TextButton.icon(
-      icon: const Icon(Icons.photo_outlined, size: 18),
-      label: const Text('View place photo'),
-      onPressed: () => showDialog<void>(
-        context: context,
-        builder: (_) => _PlacePhotoDialog(timelineItemId: timelineItemId),
+    final result = ref.watch(
+      placePhotoProvider((id: timelineItemId, name: placeName)),
+    );
+    final photo = result.value?.photo;
+    if (photo == null) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.md),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: Stack(
+          alignment: Alignment.bottomRight,
+          children: [
+            Image(
+              image: ResizeImage(placePhotoImage(photo.image), width: 640),
+              width: double.infinity,
+              height: 132,
+              fit: BoxFit.cover,
+              semanticLabel: 'Public place photo from Google Maps',
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              frameBuilder: (context, child, frame, synchronous) =>
+                  frame == null && !synchronous
+                  ? const SizedBox(height: 132)
+                  : child,
+            ),
+            // Google requires showing where the photo comes from.
+            Padding(
+              padding: const EdgeInsets.all(AppSpacing.xxs),
+              child: IconButton(
+                tooltip: 'Photo credits',
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => _PhotoCreditsDialog(photo: photo),
+                ),
+                icon: const CircleAvatar(
+                  radius: 13,
+                  backgroundColor: Colors.black54,
+                  child: Icon(
+                    Icons.info_outline,
+                    size: 16,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+            const Positioned(
+              left: AppSpacing.sm,
+              bottom: AppSpacing.sm,
+              child: _GoogleMapsBadge(),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _PlacePhotoDialog extends ConsumerStatefulWidget {
-  const _PlacePhotoDialog({required this.timelineItemId});
-
-  final int timelineItemId;
+class _GoogleMapsBadge extends StatelessWidget {
+  const _GoogleMapsBadge();
 
   @override
-  ConsumerState<_PlacePhotoDialog> createState() => _PlacePhotoDialogState();
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.black54,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+      ),
+      child: const Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm,
+          vertical: AppSpacing.xxs,
+        ),
+        child: Text(
+          'Google Maps',
+          style: TextStyle(color: Colors.white, fontSize: 11),
+        ),
+      ),
+    );
+  }
 }
 
-class _PlacePhotoDialogState extends ConsumerState<_PlacePhotoDialog> {
-  final _previewImages = <Uri, NetworkImage>{};
-  late Future<PlacePhotoResult> _result;
+/// Shows who took the photo on the card and links to it on Google Maps, as
+/// Google requires. Uses the photo already on the card; nothing is looked up.
+class _PhotoCreditsDialog extends StatefulWidget {
+  const _PhotoCreditsDialog({required this.photo});
+
+  final PlacePhotoPreview photo;
 
   @override
-  void initState() {
-    super.initState();
-    _result = _loadPhoto();
-  }
+  State<_PhotoCreditsDialog> createState() => _PhotoCreditsDialogState();
+}
 
-  Future<PlacePhotoResult> _loadPhoto([String? placeId]) => ref
-      .read(placePhotoServiceProvider)
-      .load(widget.timelineItemId, selectedPlaceId: placeId);
+class _PhotoCreditsDialogState extends State<_PhotoCreditsDialog> {
+  final _previewImages = <Uri, ImageProvider>{};
 
   @override
   void dispose() {
@@ -68,53 +151,7 @@ class _PlacePhotoDialogState extends ConsumerState<_PlacePhotoDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Place photo'),
-      content: SizedBox(
-        width: 420,
-        child: FutureBuilder(
-          future: _result,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const SizedBox(
-                height: 160,
-                child: Center(child: CircularProgressIndicator()),
-              );
-            }
-            final error = snapshot.error;
-            if (error != null) {
-              return Text(
-                error is FirebaseFunctionsException &&
-                        error.code == 'resource-exhausted'
-                    ? 'Today’s photo preview limit has been reached.'
-                    : 'Could not load the photo. Please try again.',
-              );
-            }
-            final result = snapshot.requireData;
-            final photo = result.photo;
-            if (photo != null) return _preview(photo);
-            if (result.choices.isEmpty) {
-              return const Text('No public photo is available for this stop.');
-            }
-            return SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Which place did you visit?'),
-                  for (final choice in result.choices)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(choice.name),
-                      onTap: () => setState(() {
-                        _result = _loadPhoto(choice.placeId);
-                      }),
-                    ),
-                  const Text('Google Maps'),
-                ],
-              ),
-            );
-          },
-        ),
-      ),
+      content: SizedBox(width: 420, child: _preview(widget.photo)),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
@@ -142,7 +179,7 @@ class _PlacePhotoDialogState extends ConsumerState<_PlacePhotoDialog> {
                   const Text('Could not load the image.'),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppSpacing.sm),
           const Text('Google Maps'),
           for (final author in photo.authors)
             ListTile(
@@ -169,8 +206,8 @@ class _PlacePhotoDialogState extends ConsumerState<_PlacePhotoDialog> {
     );
   }
 
-  NetworkImage _image(Uri uri) =>
-      _previewImages.putIfAbsent(uri, () => NetworkImage(uri.toString()));
+  ImageProvider _image(Uri uri) =>
+      _previewImages.putIfAbsent(uri, () => placePhotoImage(uri));
 
   Future<void> _open(Uri uri) async {
     try {

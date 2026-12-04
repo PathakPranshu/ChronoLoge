@@ -5,6 +5,7 @@ import '../../../core/database/diary_database.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
 import '../viewmodels/trash_view_model.dart';
+import '../../../core/themes/app_tokens.dart';
 
 /// Shows diary entries that can be restored for up to 30 days.
 class TrashPage extends ConsumerWidget {
@@ -40,10 +41,15 @@ class TrashPage extends ConsumerWidget {
         data: (entries) => entries.isEmpty
             ? const _EmptyTrashMessage()
             : ListView(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.xl,
+                  AppSpacing.md,
+                  AppSpacing.xl,
+                  AppSpacing.xxxl,
+                ),
                 children: [
                   const _TrashNotice(),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppSpacing.md),
                   for (final entry in entries)
                     _TrashEntryCard(
                       entry: entry,
@@ -67,14 +73,14 @@ class _TrashNotice extends StatelessWidget {
     return Card(
       color: colors.secondaryContainer,
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(AppSpacing.lg),
         child: Row(
           children: [
             Icon(
               Icons.info_outline_rounded,
               color: colors.onSecondaryContainer,
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: AppSpacing.md),
             const Expanded(
               child: Text(
                 'Entries in Trash are permanently deleted after 30 days.',
@@ -107,11 +113,16 @@ class _TrashEntryCard extends StatelessWidget {
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 8, 10),
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.sm,
+          AppSpacing.md,
+        ),
         child: Row(
           children: [
             const Icon(Icons.menu_book_outlined),
-            const SizedBox(width: 14),
+            const SizedBox(width: AppSpacing.lg),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -120,13 +131,13 @@ class _TrashEntryCard extends StatelessWidget {
                     title.isEmpty ? 'Untitled entry' : title,
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: AppSpacing.xs),
                   Text(
                     date == null ? dateText : formatFriendlyDate(date),
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                   if (text.isNotEmpty) ...[
-                    const SizedBox(height: 3),
+                    const SizedBox(height: AppSpacing.xs),
                     Text(
                       text,
                       maxLines: 1,
@@ -134,7 +145,7 @@ class _TrashEntryCard extends StatelessWidget {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
-                  const SizedBox(height: 5),
+                  const SizedBox(height: AppSpacing.xs),
                   Text(
                     _retentionLabel(entry['deleted_at'] as String?),
                     style: Theme.of(context).textTheme.labelMedium
@@ -178,7 +189,7 @@ class _EmptyTrashMessage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(32),
+        padding: const EdgeInsets.all(AppSpacing.xxxl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -187,12 +198,12 @@ class _EmptyTrashMessage extends StatelessWidget {
               size: 52,
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppSpacing.md),
             Text(
               'Trash is empty',
               style: Theme.of(context).textTheme.titleLarge,
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: AppSpacing.sm),
             const Text(
               'Deleted diary entries will stay here for up to 30 days.',
               textAlign: TextAlign.center,

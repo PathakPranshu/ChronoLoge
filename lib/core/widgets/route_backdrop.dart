@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../themes/app_tokens.dart';
+
 /// A small, local overview remains visible until street tiles cover it.
 /// Coastlines are from Natural Earth's public-domain 1:110m land dataset:
 /// https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/
@@ -67,7 +69,7 @@ class RouteBackdrop extends StatelessWidget {
           Align(
             alignment: Alignment.topLeft,
             child: Padding(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(AppSpacing.md),
               child: Text(
                 overview ? 'World overview' : 'Route overview',
                 style: Theme.of(context).textTheme.labelMedium,

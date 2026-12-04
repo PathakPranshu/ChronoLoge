@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/themes/app_tokens.dart';
+import '../../../core/widgets/app_layout.dart';
 import '../../../core/widgets/diary_entry_tile.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../entries/viewmodels/entries_view_model.dart';
@@ -51,11 +53,16 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         slivers: [
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.xl,
+              AppSpacing.xl,
+              AppSpacing.xl,
+              0,
+            ),
             sliver: SliverList.list(
               children: [
-                Text('Search', style: theme.textTheme.displaySmall),
-                const SizedBox(height: 18),
+                const PageHeading('Search'),
+                const SizedBox(height: AppSpacing.xl),
                 SearchBar(
                   controller: _controller,
                   hintText: 'Places, dates, words or moods',
@@ -74,9 +81,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   onChanged: _search,
                 ),
                 if (browsing) ...[
-                  const SizedBox(height: 22),
+                  const SizedBox(height: AppSpacing.xxl),
                   Text('Find by mood', style: theme.textTheme.titleLarge),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppSpacing.sm),
                   Wrap(
                     spacing: 7,
                     runSpacing: 2,
@@ -96,12 +103,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                     ],
                   ),
                 ],
-                const SizedBox(height: 22),
+                const SizedBox(height: AppSpacing.xxl),
                 Text(
                   browsing ? 'Recent entries' : 'Results',
                   style: theme.textTheme.titleLarge,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.md),
               ],
             ),
           ),
@@ -130,7 +137,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             data: (entries) => [
               if (entries.isEmpty)
                 SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.xl,
+                  ),
                   sliver: SliverToBoxAdapter(
                     child: Text(
                       browsing
@@ -141,7 +150,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.xl,
+                    0,
+                    AppSpacing.xl,
+                    AppSpacing.xxl,
+                  ),
                   sliver: SliverList.builder(
                     itemCount: entries.length,
                     itemBuilder: (_, index) {

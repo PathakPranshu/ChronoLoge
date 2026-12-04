@@ -2,6 +2,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'app_tokens.dart';
+
+export 'app_tokens.dart';
+
 /// Creates the light and dark Material themes from the selected accent color.
 abstract final class AppTheme {
   static String? get systemFont => switch (defaultTargetPlatform) {
@@ -69,12 +73,25 @@ abstract final class AppTheme {
       fontWeight: FontWeight.w500,
       height: 1.14,
     );
+    // One shape and size for every primary, tonal and outlined button.
+    const buttonPadding = EdgeInsets.symmetric(
+      horizontal: AppSpacing.xl,
+      vertical: AppSpacing.lg,
+    );
+    const buttonSize = Size(64, AppSizes.button);
+    final buttonShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AppRadius.lg),
+    );
+    // Text roles (see core/widgets/app_layout.dart):
+    //   displaySmall  page headings      titleLarge   group headings
+    //   titleMedium   bubble/card titles bodyMedium   regular text
     return baseTheme.copyWith(
       textTheme: text.copyWith(
         displaySmall: heading(text.displaySmall, -1.5),
         headlineLarge: heading(text.headlineLarge, -1),
         headlineMedium: heading(text.headlineMedium, -.8),
         titleLarge: heading(text.titleLarge, -.45),
+        titleMedium: text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
       ),
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: colorScheme.primary,
@@ -96,14 +113,19 @@ abstract final class AppTheme {
       cardTheme: CardThemeData(
         color: colorScheme.surfaceContainerLow,
         elevation: 0,
-        margin: const EdgeInsets.only(bottom: 12),
+        margin: const EdgeInsets.only(bottom: AppSpacing.cardGap),
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
           side: BorderSide(
             color: colorScheme.outlineVariant.withValues(alpha: .7),
           ),
         ),
+      ),
+      // Rows in settings and lists get the same breathing room everywhere.
+      listTileTheme: const ListTileThemeData(
+        minVerticalPadding: AppSpacing.md,
+        contentPadding: EdgeInsets.symmetric(horizontal: AppSpacing.lg),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: colorScheme.surface,
@@ -142,39 +164,50 @@ abstract final class AppTheme {
           ),
         ),
         shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.xl),
+          ),
         ),
       ),
       inputDecorationTheme: InputDecorationThemeData(
         filled: true,
         fillColor: colorScheme.surfaceContainerHigh,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
           borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
           borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
           borderSide: BorderSide(color: colorScheme.primary, width: 2),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
+          padding: buttonPadding,
+          minimumSize: buttonSize,
+          shape: buttonShape,
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          padding: buttonPadding,
+          minimumSize: buttonSize,
+          shape: buttonShape,
+          side: BorderSide(color: colorScheme.outline),
         ),
       ),
       chipTheme: baseTheme.chipTheme.copyWith(
         backgroundColor: colorScheme.surfaceContainer,
         selectedColor: colorScheme.secondaryContainer,
         side: BorderSide(color: colorScheme.outlineVariant),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        padding: const EdgeInsets.all(AppSpacing.sm),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
@@ -199,7 +232,9 @@ abstract final class AppTheme {
         contentTextStyle: text.bodyMedium?.copyWith(
           color: colorScheme.onInverseSurface,
         ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+        ),
       ),
     );
   }

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../themes/app_tokens.dart';
+
 /// A small popup that lets the user choose one of the supported moods.
 class MoodPicker extends StatefulWidget {
   const MoodPicker({
@@ -38,7 +40,7 @@ class _MoodPickerState extends State<MoodPicker> {
       alignmentOffset: const Offset(-144, 6),
       menuChildren: [
         Padding(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.all(AppSpacing.sm),
           child: SizedBox(
             width: 168,
             child: Wrap(

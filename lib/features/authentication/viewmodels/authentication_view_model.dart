@@ -149,6 +149,128 @@ class AuthenticationViewModel extends Notifier<AuthenticationState> {
     }
   }
 
+  /// Whether the user can sign in with an email and password, as opposed to
+  /// only with Google.
+  bool get hasPassword =>
+      _auth.currentUser?.providerData.any(
+        (info) => info.providerId == EmailAuthProvider.PROVIDER_ID,
+      ) ??
+      false;
+
+  // Sends a confirmation link to [newEmail]; the address changes once the
+  // user opens it.
+  Future<bool> changeEmail({required String newEmail, String? password}) async {
+    final email = newEmail.trim();
+    if (!email.contains('@')) {
+      state = state.copyWith(errorMessage: 'Enter a valid email address.');
+      return false;
+    }
+    return _runAccountAction(() async {
+      final user = await _reauthenticate(password);
+      await user.verifyBeforeUpdateEmail(email);
+    });
+  }
+
+  Future<bool> changePassword({
+    required String currentPassword,
+    required String newPassword,
+    required String confirmPassword,
+  }) async {
+    if (newPassword.length < 6) {
+      state = state.copyWith(
+        errorMessage: 'Use a stronger password with at least 6 characters.',
+      );
+      return false;
+    }
+    if (newPassword != confirmPassword) {
+      state = state.copyWith(errorMessage: 'The passwords do not match.');
+      return false;
+    }
+    return _runAccountAction(() async {
+      final user = await _reauthenticate(currentPassword);
+      await user.updatePassword(newPassword);
+    });
+  }
+
+  /// Deletes the cloud backups and the Firebase account, then clears this
+  /// device's sign-in state like [signOut]. The diary on this phone stays.
+  Future<bool> deleteAccount({
+    String? password,
+    required Future<void> Function() deleteCloudBackups,
+  }) async {
+    final userId = _auth.currentUser?.uid;
+    final deleted = await _runAccountAction(() async {
+      final user = await _reauthenticate(password);
+      await deleteCloudBackups();
+      await user.delete();
+    });
+    if (!deleted) return false;
+    await _clearLocalSession(userId);
+    state = const AuthenticationState();
+    return true;
+  }
+
+  // Firebase requires a recent sign-in before changing the email or
+  // password, or deleting the account.
+  Future<User> _reauthenticate(String? password) async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Sign in first.');
+    final AuthCredential credential;
+    if (hasPassword) {
+      if (password == null || password.isEmpty) {
+        throw FirebaseAuthException(code: 'missing-password');
+      }
+      credential = EmailAuthProvider.credential(
+        email: user.email ?? '',
+        password: password,
+      );
+    } else {
+      await _initializeGoogleSignIn();
+      final googleUser = await GoogleSignIn.instance.authenticate();
+      credential = GoogleAuthProvider.credential(
+        idToken: googleUser.authentication.idToken,
+      );
+    }
+    await user.reauthenticateWithCredential(credential);
+    return user;
+  }
+
+  Future<bool> _runAccountAction(Future<void> Function() action) async {
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      await action();
+      state = state.copyWith(isLoading: false, clearError: true);
+      return true;
+    } on FirebaseAuthException catch (error) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: switch (error.code) {
+          'missing-password' => 'Enter your current password.',
+          'invalid-credential' ||
+          'wrong-password' => 'That password is incorrect.',
+          'requires-recent-login' =>
+            'For your security, sign out and sign in again, then retry.',
+          _ => _firebaseErrorMessage(error),
+        },
+      );
+      return false;
+    } on GoogleSignInException catch (error) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: error.code == GoogleSignInExceptionCode.canceled
+            ? 'Confirm with Google to continue.'
+            : _googleErrorMessage(error),
+      );
+      return false;
+    } catch (_) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: 'That could not be completed. Please try again.',
+      );
+      return false;
+    }
+  }
+
   Future<bool> signOut() async {
     state = state.copyWith(isLoading: true, clearError: true);
     final userId = _auth.currentUser?.uid;
@@ -162,6 +284,13 @@ class AuthenticationViewModel extends Notifier<AuthenticationState> {
       return false;
     }
 
+    await _clearLocalSession(userId);
+    state = const AuthenticationState();
+    return true;
+  }
+
+  // Signs out of Google, forgets the app-lock PIN and locks the app.
+  Future<void> _clearLocalSession(String? userId) async {
     if (_googleSignInInitialized) {
       try {
         await GoogleSignIn.instance.signOut();
@@ -179,9 +308,6 @@ class AuthenticationViewModel extends Notifier<AuthenticationState> {
       }
     }
     ref.read(appLockSessionProvider.notifier).lock();
-
-    state = const AuthenticationState();
-    return true;
   }
 
   Future<bool> _runAuthAction(Future<UserCredential> Function() action) async {

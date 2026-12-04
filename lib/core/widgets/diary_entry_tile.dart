@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../database/diary_database.dart';
 import '../utils/display_helpers.dart';
 import 'encrypted_media_image.dart';
+import '../themes/app_tokens.dart';
 
 class DiaryEntryTile extends StatelessWidget {
   const DiaryEntryTile({required this.entry, this.onTap, super.key});
@@ -33,7 +34,7 @@ class DiaryEntryTile extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(AppSpacing.lg),
           child: Row(
             children: [
               if (cover != null)
@@ -84,7 +85,7 @@ class DiaryEntryTile extends StatelessWidget {
                     ],
                   ),
                 ),
-              const SizedBox(width: 14),
+              const SizedBox(width: AppSpacing.lg),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

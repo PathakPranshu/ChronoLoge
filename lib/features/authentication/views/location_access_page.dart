@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
+import '../../../core/themes/app_tokens.dart';
+
 /// Explains background location before the user opens their diary.
 class LocationAccessPage extends StatefulWidget {
   const LocationAccessPage({required this.onComplete, super.key});
@@ -110,7 +112,7 @@ class _LocationAccessPageState extends State<LocationAccessPage> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(28),
+            padding: const EdgeInsets.all(AppSpacing.xxxl),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 440),
               child: Column(
@@ -122,19 +124,19 @@ class _LocationAccessPageState extends State<LocationAccessPage> {
                     color: theme.colorScheme.primary,
                     size: 54,
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: AppSpacing.xl),
                   Text(
                     'Enable automatic diary?',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.headlineMedium,
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppSpacing.md),
                   const Text(
                     'ChronoLoge uses background location to record places you visit and add local weather to your timeline, even when you’re not using the app.',
                     textAlign: TextAlign.center,
                   ),
                   if (supportsLocation) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppSpacing.lg),
                     Text(
                       isAndroid
                           ? 'If prompted, allow location while using the app. Then in App info, choose Permissions → Location → Allow all the time.'
@@ -143,23 +145,23 @@ class _LocationAccessPageState extends State<LocationAccessPage> {
                       style: theme.textTheme.bodyMedium,
                     ),
                   ],
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppSpacing.md),
                   const Text(
                     'You can change this later under Settings → Automatic diary.',
                     textAlign: TextAlign.center,
                   ),
                   if (_message case final message?) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppSpacing.lg),
                     Text(
                       message,
                       textAlign: TextAlign.center,
                       style: TextStyle(color: theme.colorScheme.error),
                     ),
                   ],
-                  const SizedBox(height: 24),
+                  const SizedBox(height: AppSpacing.xxl),
                   if (_busy) ...[
                     const LinearProgressIndicator(),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: AppSpacing.md),
                   ],
                   if (supportsLocation)
                     FilledButton.icon(

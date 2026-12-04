@@ -347,6 +347,39 @@ class DiaryDatabase {
     );
   }
 
+  // The newest location and weather recorded on [date] at or before [at], so
+  // a note added for an earlier time can show where the user was then.
+  Future<({int? locationSnapshotId, int? weatherSnapshotId})> timelineContextAt(
+    String date,
+    DateTime at,
+  ) async {
+    final database = await _appDatabase.database;
+    Future<int?> latest(String column) async {
+      final rows = await database.query(
+        DiaryTimelineItemsTable.name,
+        columns: [column],
+        where:
+            '${DiaryTimelineItemsTable.entryDate} = ? AND '
+            '${DiaryTimelineItemsTable.occurredAt} <= ? AND $column IS NOT NULL',
+        whereArgs: [date, at.toUtc().toIso8601String()],
+        orderBy:
+            '${DiaryTimelineItemsTable.occurredAt} DESC, '
+            '${DiaryTimelineItemsTable.id} DESC',
+        limit: 1,
+      );
+      return rows.isEmpty ? null : rows.single[column] as int?;
+    }
+
+    return (
+      locationSnapshotId: await latest(
+        DiaryTimelineItemsTable.locationSnapshotId,
+      ),
+      weatherSnapshotId: await latest(
+        DiaryTimelineItemsTable.weatherSnapshotId,
+      ),
+    );
+  }
+
   // Checks whether a particular automatic event was already saved today.
   Future<bool> hasTimelineEvent(String date, String eventType) async {
     final database = await _appDatabase.database;
