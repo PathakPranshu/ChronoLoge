@@ -5,12 +5,14 @@ import 'dart:io';
 import 'package:chronologe/core/database/database_providers.dart';
 import 'package:chronologe/core/database/diary_database.dart';
 import 'package:chronologe/core/notifications/notification_service.dart';
+import 'package:chronologe/core/services/background_location_service.dart';
 import 'package:chronologe/features/authentication/viewmodels/authentication_view_model.dart';
 import 'package:chronologe/features/navigation/views/app_shell.dart';
 import 'package:chronologe/features/notifications/viewmodels/notification_view_model.dart';
 import 'package:chronologe/features/settings/models/app_settings.dart';
 import 'package:chronologe/features/settings/viewmodels/settings_view_model.dart';
 import 'package:chronologe/features/today/viewmodels/today_view_model.dart';
+import 'package:chronologe/features/tracking/viewmodels/background_tracking_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -132,6 +134,7 @@ Widget _app(NotificationService notifications, DiaryDatabase database) {
       authenticatedUserProvider.overrideWith((ref) => Stream.value(null)),
       settingsViewModelProvider.overrideWith(_TestSettings.new),
       todayViewModelProvider.overrideWith(_TestToday.new),
+      backgroundTrackingControllerProvider.overrideWith(_TestTracking.new),
     ],
     child: const MaterialApp(home: AppShell(userId: _userId)),
   );
@@ -196,14 +199,24 @@ class _TestDiaryDatabase extends Fake implements DiaryDatabase {
   Future<void> updateTimelineItem(
     int id, {
     required String date,
-    required String textData,
+    required String text,
+    required bool isAutomatic,
     required String mood,
     required List<DiaryMediaInput> media,
   }) async {
     saved = (dateKey: date, itemId: id);
-    savedText = textData;
+    savedText = text;
     savedMedia = media;
   }
+}
+
+class _TestTracking extends BackgroundTrackingController {
+  @override
+  Future<BackgroundTrackingStatus> build() async =>
+      BackgroundTrackingStatus.active;
+
+  @override
+  Future<void> checkWeatherNow() async {}
 }
 
 class _TestSettings extends SettingsViewModel {

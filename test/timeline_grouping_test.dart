@@ -1,0 +1,184 @@
+import 'package:chronologe/core/models/timeline_entry.dart';
+import 'package:chronologe/core/models/timeline_item.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+
+var _nextId = 1;
+
+TimelineItem _item(
+  String eventType, {
+  int? visitId = 7,
+  String source = 'automatic',
+  String label = 'White House',
+  String mood = '',
+  LatLng? position,
+}) => TimelineItem(
+  id: _nextId++,
+  dateKey: '2026-12-04',
+  occurredAt: DateTime(2026, 12, 4, 7).add(Duration(minutes: _nextId * 10)),
+  text: '',
+  mood: mood,
+  imageLocations: const [],
+  voiceMemoLocations: const [],
+  source: source,
+  locationLabel: label,
+  weatherLabel: 'Clear, 6°C',
+  isNearby: false,
+  transport: null,
+  neighbourhood: null,
+  canLoadPlacePhoto: false,
+  eventType: eventType,
+  visitId: visitId,
+  position: position,
+);
+
+const _paris = LatLng(48.8584, 2.2945);
+const _whiteHouse = LatLng(38.8977, -77.0365);
+
+List<String> _shape(List<TimelineEntry> entries) => [
+  for (final entry in entries)
+    switch (entry) {
+      StayEntry(:final head?, :final updates, :final merged) =>
+        '${[...merged.map((item) => '${item.eventType}>'), head.eventType].join()}'
+            '+${updates.length}',
+      StayEntry(:final items) => 'stay(${items.length})',
+      SingleEntry(:final item) => item.eventType,
+    },
+];
+
+void main() {
+  test(
+    'collects same-place weather, check-ins and day start into one stay',
+    () {
+      final entries = groupTimeline([
+        _item('day_baseline'),
+        _item('weather'),
+        _item('hourly_checkin'),
+        _item('weather'),
+      ]);
+      expect(_shape(entries), ['stay(4)']);
+      expect((entries.single as StayEntry).placeName, 'White House');
+    },
+  );
+
+  test('updates join the arrival they follow; notes break the stay', () {
+    final entries = groupTimeline([
+      _item('arrival'),
+      _item('weather'),
+      _item('weather'),
+      _item('note', source: 'snippet'),
+      _item('weather'),
+      _item('departure'),
+      _item('location_change', visitId: null),
+    ]);
+    expect(_shape(entries), [
+      'arrival+2',
+      'note',
+      'weather',
+      'departure',
+      'location_change',
+    ]);
+  });
+
+  test('weather after a move joins that location update by distance', () {
+    final entries = groupTimeline([
+      _item('weather', visitId: 7, position: _whiteHouse),
+      _item('departure', visitId: 7, position: _paris),
+      _item(
+        'location_change',
+        visitId: null,
+        label: 'Eiffel Tower',
+        position: _paris,
+      ),
+      _item(
+        'weather',
+        visitId: null,
+        label: 'Paris',
+        position: const LatLng(48.8590, 2.2950),
+      ),
+    ]);
+    expect(_shape(entries), ['weather', 'departure', 'location_change+1']);
+  });
+
+  test('a first visit at the spot just moved to takes over that card', () {
+    final entries = groupTimeline([
+      _item('departure', visitId: 7, position: _whiteHouse),
+      _item('location_change', visitId: null, position: _paris),
+      _item('weather', visitId: null, position: _paris),
+      _item('new_place', visitId: 8, position: _paris),
+      _item('weather', visitId: 8, position: _paris),
+    ]);
+    expect(_shape(entries), ['departure', 'location_change>new_place+2']);
+    final stay = entries.last as StayEntry;
+    expect(stay.startedAt, stay.merged.single.occurredAt);
+  });
+
+  test('an arrival somewhere else does not take over a location update', () {
+    final entries = groupTimeline([
+      _item('location_change', visitId: null, position: _paris),
+      _item('arrival', visitId: 8, position: _whiteHouse),
+    ]);
+    expect(_shape(entries), ['location_change', 'arrival']);
+  });
+
+  test('weather far from the location update gets its own card', () {
+    final entries = groupTimeline([
+      _item('location_change', visitId: null, position: _paris),
+      _item('weather', visitId: null, position: _whiteHouse),
+    ]);
+    expect(_shape(entries), ['location_change', 'weather']);
+  });
+
+  test('starts a new stay when the place changes', () {
+    final entries = groupTimeline([
+      _item('weather', visitId: 1),
+      _item('weather', visitId: 1),
+      _item('weather', visitId: 2),
+      _item('weather', visitId: 2),
+    ]);
+    expect(_shape(entries), ['stay(2)', 'stay(2)']);
+  });
+
+  test('groups by place name when there is no visit', () {
+    final entries = groupTimeline([
+      _item('weather', visitId: null, label: 'Santa Monica'),
+      _item('weather', visitId: null, label: 'santa monica'),
+      _item('weather', visitId: null, label: ''),
+      _item('weather', visitId: null, label: ''),
+    ]);
+    expect(_shape(entries), ['stay(2)', 'weather', 'weather']);
+  });
+
+  test('updates the user added to stay inside their stay card', () {
+    final entries = groupTimeline([
+      _item('weather'),
+      _item('weather', mood: 'Happy'),
+      _item('weather'),
+    ]);
+    expect(_shape(entries), ['stay(3)']);
+    expect(entries.single.items[1].hasUserAdditions, isTrue);
+  });
+
+  test('a user note on an automatic item counts as an addition', () {
+    final note = TimelineItem(
+      id: 99,
+      dateKey: '2026-12-04',
+      occurredAt: DateTime(2026, 12, 4, 9),
+      text: 'Weather changed from 7°C to 6°C',
+      userNote: 'Coffee on the lawn',
+      mood: '',
+      imageLocations: const [],
+      voiceMemoLocations: const [],
+      source: 'automatic',
+      locationLabel: 'White House',
+      weatherLabel: 'Clear, 6°C',
+      isNearby: false,
+      transport: null,
+      neighbourhood: null,
+      canLoadPlacePhoto: false,
+      eventType: 'weather',
+    );
+    expect(note.hasUserAdditions, isTrue);
+    expect(note.isPersonal, isTrue);
+  });
+}

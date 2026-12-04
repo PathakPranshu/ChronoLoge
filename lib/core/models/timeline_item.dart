@@ -21,14 +21,19 @@ class TimelineItem {
     required this.transport,
     required this.neighbourhood,
     required this.canLoadPlacePhoto,
+    this.userNote = '',
     this.eventType = '',
     this.position,
+    this.visitId,
   });
 
   final int id;
   final String dateKey;
   final DateTime occurredAt;
   final String text;
+
+  /// What the user wrote on an automatic item. A note's own words are [text].
+  final String userNote;
   final String mood;
   final List<String> imageLocations;
   final List<String> voiceMemoLocations;
@@ -41,6 +46,7 @@ class TimelineItem {
   final bool canLoadPlacePhoto;
   final String eventType;
   final LatLng? position;
+  final int? visitId;
 
   bool get isPlaceEvent => const {
     'day_baseline',
@@ -50,11 +56,18 @@ class TimelineItem {
     'departure',
   }.contains(eventType);
 
-  bool get isPersonal =>
-      source == 'snippet' ||
+  bool get isAutomatic => source == 'automatic';
+
+  bool get hasUserContent =>
+      userNote.isNotEmpty ||
       mood.isNotEmpty ||
       imageLocations.isNotEmpty ||
       voiceMemoLocations.isNotEmpty;
+
+  /// Things the user added to an automatic item, shown below a divider.
+  bool get hasUserAdditions => isAutomatic && hasUserContent;
+
+  bool get isPersonal => source == 'snippet' || hasUserContent;
 
   static LatLng? mapPoint(Object? lat, Object? lon) {
     if (lat is! num ||
@@ -98,6 +111,7 @@ class TimelineItem {
       text: todayDateKey != null && savedText == 'Started tracking today'
           ? 'Recording your diary for today'
           : savedText,
+      userNote: row['user_note'] as String? ?? '',
       mood: row['mood'] as String? ?? '',
       imageLocations: locationsFor(DiaryMediaTable.imageType),
       voiceMemoLocations: locationsFor(DiaryMediaTable.voiceMemoType),
@@ -111,6 +125,7 @@ class TimelineItem {
       canLoadPlacePhoto: row['can_load_place_photo'] == true,
       eventType: row['event_type'] as String? ?? '',
       position: mapPoint(row['map_latitude'], row['map_longitude']),
+      visitId: row['visit_id'] as int?,
     );
   }
 }

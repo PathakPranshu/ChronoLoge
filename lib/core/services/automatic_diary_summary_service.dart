@@ -152,7 +152,7 @@ class AutomaticDiarySummaryService {
     await _landmarks.enrichLocationsForDay(date);
     final timeline = await _diary.getTimelineItems(date);
     final events = timeline
-        .map(_summaryEvent)
+        .expand(_summaryEvents)
         .where((item) => item.isNotEmpty)
         .take(120)
         .toList();
@@ -204,6 +204,26 @@ class AutomaticDiarySummaryService {
         'Could not post the draft notification',
       );
     }
+  }
+
+  // What the user added to an automatic item is sent as its own note event,
+  // because the summary skips background updates such as weather changes.
+  static Iterable<Map<String, String>> _summaryEvents(DiaryEntryMap row) {
+    final note = (row['user_note'] as String? ?? '').trim();
+    final mood = row['mood'] as String? ?? '';
+    if (row['source'] != 'automatic' || (note.isEmpty && mood.isEmpty)) {
+      return [_summaryEvent(row)];
+    }
+    return [
+      _summaryEvent({...row, 'mood': ''}),
+      _summaryEvent({
+        ...row,
+        'text_data': note,
+        'event_type': 'note',
+        'weather_label': '',
+        'transport_mode': null,
+      }),
+    ];
   }
 
   static Map<String, String> _summaryEvent(DiaryEntryMap row) {

@@ -156,7 +156,7 @@ class BackgroundTrackingController
       summaries: settings.automaticSummariesEnabled,
     );
     state = AsyncData(status);
-    if (status == BackgroundTrackingStatus.active) {
+    if (status.isRecording) {
       await ref.read(backgroundLocationServiceProvider).checkWeatherNow();
     }
   }

@@ -889,8 +889,9 @@ class _BackgroundLocationCardState
             },
           ),
           if (trackingEnabled &&
-              trackingStatus != BackgroundTrackingStatus.active &&
-              trackingStatus != BackgroundTrackingStatus.starting)
+              trackingStatus != BackgroundTrackingStatus.starting &&
+              (!trackingStatus.isRecording ||
+                  trackingStatus.wantsAlwaysPermission))
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Row(

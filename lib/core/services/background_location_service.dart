@@ -25,6 +25,11 @@ enum BackgroundTrackingStatus {
   disabled,
   starting,
   active,
+  // Recording, but Android can't restart tracking in the background because
+  // location is allowed only while the app is in use.
+  activeWhileInUse,
+  // Recording only while the app is open: the background service failed.
+  activeInAppOnly,
   unsupported,
   locationServicesDisabled,
   permissionDenied,
@@ -34,10 +39,27 @@ enum BackgroundTrackingStatus {
 }
 
 extension BackgroundTrackingStatusLabel on BackgroundTrackingStatus {
+  bool get isRecording => const {
+    BackgroundTrackingStatus.active,
+    BackgroundTrackingStatus.activeWhileInUse,
+    BackgroundTrackingStatus.activeInAppOnly,
+  }.contains(this);
+
+  /// Tracking is missing or limited until the user picks Allow all the time.
+  bool get wantsAlwaysPermission => const {
+    BackgroundTrackingStatus.activeWhileInUse,
+    BackgroundTrackingStatus.activeInAppOnly,
+    BackgroundTrackingStatus.backgroundPermissionNeeded,
+  }.contains(this);
+
   String get label => switch (this) {
     BackgroundTrackingStatus.disabled => 'Automatic tracking is off',
     BackgroundTrackingStatus.starting => 'Starting location tracking…',
     BackgroundTrackingStatus.active => 'Tracking location in the background',
+    BackgroundTrackingStatus.activeWhileInUse =>
+      'Recording. Choose Allow all the time so it can recover after restarts',
+    BackgroundTrackingStatus.activeInAppOnly =>
+      'Recording only while ChronoLoge is open',
     BackgroundTrackingStatus.unsupported =>
       'Background tracking is unavailable on this device',
     BackgroundTrackingStatus.locationServicesDisabled =>
@@ -50,6 +72,17 @@ extension BackgroundTrackingStatusLabel on BackgroundTrackingStatus {
       'Allow location access in system settings',
     BackgroundTrackingStatus.error => 'Location tracking needs attention',
   };
+}
+
+// How the live tracker is receiving locations.
+enum _TrackerMode {
+  // Foreground service with "Allow all the time".
+  background,
+  // Foreground service with "while using": runs on after the user leaves the
+  // app, but nothing can restart it from the background.
+  whileInUse,
+  // Plain stream, only while the app is open: the service could not start.
+  inAppOnly,
 }
 
 /// Turns a stream of raw phone locations into useful diary events.
@@ -88,6 +121,7 @@ class BackgroundLocationService {
   final _tripMotion = const TripMotionService();
 
   StreamSubscription<Position>? _positionSubscription;
+  _TrackerMode _mode = _TrackerMode.background;
   StreamSubscription<ServiceStatus>? _serviceStatusSubscription;
   Timer? _candidateTimer;
   Timer? _weatherTimer;
@@ -102,6 +136,9 @@ class BackgroundLocationService {
   int? _nearbySnapshotId;
   DateTime? _retryNearbyAt;
   int _outsideVisitSamples = 0;
+  // The first reading outside the active visit, and the weather at that
+  // moment. A departure is confirmed one reading later but happened here.
+  ({_LocationPoint point, int? weatherId})? _departureStart;
   DateTime? _lastCleanupAt;
   DateTime? _lastWeatherFailureAt;
   DateTime? _lastLocationHeartbeatAt;
@@ -147,12 +184,21 @@ class BackgroundLocationService {
       'Foreground tracker start requested',
     );
     if (_positionSubscription != null) {
+      // Picks up a permission change made in system settings since the start.
+      if (_mode != _TrackerMode.inAppOnly) {
+        final permission = await Geolocator.checkPermission();
+        if (permission == LocationPermission.always) {
+          _mode = _TrackerMode.background;
+        } else if (permission == LocationPermission.whileInUse) {
+          _mode = _TrackerMode.whileInUse;
+        }
+      }
       await syncTripMotion();
       await DiagnosticLogService.record(
         'tracking',
-        'Tracker was already active',
+        'Tracker was already active; mode=${_mode.name}',
       );
-      return _emit(BackgroundTrackingStatus.active);
+      return _emit(_activeStatus);
     }
     if (!Platform.isAndroid && !Platform.isIOS) {
       await DiagnosticLogService.record('tracking', 'Unsupported platform');
@@ -190,9 +236,14 @@ class BackgroundLocationService {
       if (requestPermission && permission == LocationPermission.whileInUse) {
         permission = await Geolocator.requestPermission();
       }
-      if (permission != LocationPermission.always) {
-        return _emit(BackgroundTrackingStatus.backgroundPermissionNeeded);
+      if (permission == LocationPermission.unableToDetermine) {
+        return _emit(BackgroundTrackingStatus.permissionDenied);
       }
+      // "While using" still records: the foreground service started now, while
+      // the app is open, keeps receiving locations after the user leaves it.
+      _mode = permission == LocationPermission.always
+          ? _TrackerMode.background
+          : _TrackerMode.whileInUse;
 
       await _loadConfiguration();
       await _restoreState();
@@ -203,43 +254,40 @@ class BackgroundLocationService {
       }
 
       final emulatorGps = await useEmulatorGps;
-      final locationSettings = _locationSettings(emulatorGps);
-      _positionSubscription =
-          Geolocator.getPositionStream(locationSettings: locationSettings)
-              .listen(
-                _queuePosition,
-                onError: (Object error) {
-                  unawaited(
-                    DiagnosticLogService.record(
-                      'tracking',
-                      'Location stream reported an error',
-                      error: error,
-                    ),
-                  );
-                  _emit(BackgroundTrackingStatus.error);
-                },
-                cancelOnError: false,
-              );
+      try {
+        _openPositionStream(emulatorGps);
+      } catch (error) {
+        // Android can refuse to start a location foreground service; a plain
+        // stream still records while the app is open.
+        await DiagnosticLogService.record(
+          'tracking',
+          'Foreground service could not start; using in-app stream',
+          error: error,
+        );
+        _mode = _TrackerMode.inAppOnly;
+        _openPositionStream(emulatorGps);
+      }
       _serviceStatusSubscription = Geolocator.getServiceStatusStream().listen(
         (status) => _emit(
           status == ServiceStatus.enabled
-              ? BackgroundTrackingStatus.active
+              ? _activeStatus
               : BackgroundTrackingStatus.locationServicesDisabled,
         ),
       );
       await syncTripMotion();
       unawaited(checkWeatherNow());
+      final locationSettings = _locationSettings(emulatorGps);
       await DiagnosticLogService.record(
         'tracking',
         Platform.isAndroid
-            ? 'Movement-driven foreground location stream started; '
+            ? 'Movement-driven location stream started; mode=${_mode.name}, '
                   'accuracy=${locationSettings.accuracy.name}, '
                   'provider=${emulatorGps ? 'emulator GPS' : 'fused'}, '
-                  'distanceFilter=${locationSettings.distanceFilter}m, wakeLock=true'
-            : 'Adaptive iOS background location stream started; '
+                  'distanceFilter=${locationSettings.distanceFilter}m'
+            : 'Adaptive iOS location stream started; mode=${_mode.name}, '
                   'distanceFilter=75m, automaticPause=true',
       );
-      return _emit(BackgroundTrackingStatus.active);
+      return _emit(_activeStatus);
     } catch (error) {
       await DiagnosticLogService.record(
         'tracking',
@@ -268,6 +316,61 @@ class BackgroundLocationService {
     _serviceStatusSubscription = null;
     await _tripMotion.setCollecting(false);
     _emit(BackgroundTrackingStatus.disabled);
+  }
+
+  BackgroundTrackingStatus get _activeStatus => switch (_mode) {
+    _TrackerMode.background => BackgroundTrackingStatus.active,
+    _TrackerMode.whileInUse => BackgroundTrackingStatus.activeWhileInUse,
+    _TrackerMode.inAppOnly => BackgroundTrackingStatus.activeInAppOnly,
+  };
+
+  // Listens for movement using the settings that fit the current mode.
+  void _openPositionStream(bool emulatorGps) {
+    _positionSubscription =
+        Geolocator.getPositionStream(
+          locationSettings: _locationSettings(emulatorGps),
+        ).listen(
+          _queuePosition,
+          onError: (Object error) =>
+              unawaited(_handleStreamError(error, emulatorGps)),
+          cancelOnError: false,
+        );
+  }
+
+  // If the foreground-service stream fails, even with "Allow all the time",
+  // falls back to a plain stream that records while the app is open.
+  Future<void> _handleStreamError(Object error, bool emulatorGps) async {
+    await DiagnosticLogService.record(
+      'tracking',
+      'Location stream reported an error; mode=${_mode.name}',
+      error: error,
+    );
+    if (error is LocationServiceDisabledException) {
+      _emit(BackgroundTrackingStatus.locationServicesDisabled);
+      return;
+    }
+    if (_mode == _TrackerMode.inAppOnly || _positionSubscription == null) {
+      _emit(BackgroundTrackingStatus.error);
+      return;
+    }
+    await _positionSubscription?.cancel();
+    _mode = _TrackerMode.inAppOnly;
+    try {
+      _openPositionStream(emulatorGps);
+      await DiagnosticLogService.record(
+        'tracking',
+        'Switched to the in-app location stream',
+      );
+      _emit(_activeStatus);
+    } catch (fallbackError) {
+      _positionSubscription = null;
+      await DiagnosticLogService.record(
+        'tracking',
+        'In-app location stream could not start either',
+        error: fallbackError,
+      );
+      _emit(BackgroundTrackingStatus.error);
+    }
   }
 
   Future<DateTime?> _tripMotionEnabledAt() async => DateTime.tryParse(
@@ -342,12 +445,21 @@ class BackgroundLocationService {
       return false;
     }
     final permission = await Geolocator.checkPermission();
-    if (permission != LocationPermission.always) {
+    if (permission != LocationPermission.always &&
+        permission != LocationPermission.whileInUse) {
       await DiagnosticLogService.record(
         'weather',
-        'Skipped because background location permission=$permission',
+        'Skipped because location permission=$permission',
       );
       return true;
+    }
+    if (permission == LocationPermission.whileInUse) {
+      // A fresh fix works while the tracker's service runs; otherwise the
+      // check falls back to the newest cached location.
+      await DiagnosticLogService.record(
+        'weather',
+        'Running with while-in-use permission; may use a cached location',
+      );
     }
 
     try {
@@ -398,6 +510,7 @@ class BackgroundLocationService {
   }
 
   LocationSettings _locationSettings(bool emulatorGps) {
+    final inAppOnly = _mode == _TrackerMode.inAppOnly;
     if (Platform.isAndroid) {
       return AndroidSettings(
         accuracy: emulatorGps ? LocationAccuracy.high : LocationAccuracy.medium,
@@ -406,14 +519,16 @@ class BackgroundLocationService {
         intervalDuration: emulatorGps
             ? const Duration(seconds: 5)
             : const Duration(minutes: 2),
-        foregroundNotificationConfig: const ForegroundNotificationConfig(
-          notificationTitle: 'ChronoLoge is remembering your day',
-          notificationText:
-              'Location is used privately to build your automatic diary.',
-          notificationChannelName: 'Automatic diary location',
-          setOngoing: true,
-          enableWakeLock: true,
-        ),
+        foregroundNotificationConfig: inAppOnly
+            ? null
+            : const ForegroundNotificationConfig(
+                notificationTitle: 'ChronoLoge is remembering your day',
+                notificationText:
+                    'Location is used privately to build your automatic diary.',
+                notificationChannelName: 'Automatic diary location',
+                setOngoing: true,
+                enableWakeLock: true,
+              ),
       );
     }
     return AppleSettings(
@@ -421,8 +536,8 @@ class BackgroundLocationService {
       distanceFilter: 75,
       activityType: ActivityType.other,
       pauseLocationUpdatesAutomatically: true,
-      showBackgroundLocationIndicator: true,
-      allowBackgroundLocationUpdates: true,
+      showBackgroundLocationIndicator: !inAppOnly,
+      allowBackgroundLocationUpdates: !inAppOnly,
     );
   }
 
@@ -547,7 +662,7 @@ class BackgroundLocationService {
       await _processPossibleArrival(point, position.speed, position.accuracy);
     }
     _lastPoint = point;
-    _emit(BackgroundTrackingStatus.active);
+    _emit(_activeStatus);
     await _recordWeatherIfDue(point);
   }
 
@@ -613,6 +728,7 @@ class BackgroundLocationService {
           'database',
           'Timeline location saved from a fresh fix',
         );
+        await _departIfLeftVisit(point);
         onTimelineChanged?.call();
         if (stationary) {
           _lookUpNearbyContext(
@@ -629,6 +745,35 @@ class BackgroundLocationService {
         'Could not record timeline location (${error.runtimeType})',
       );
     }
+  }
+
+  // A location change away from the open visit means the user has left it.
+  // Records "Left {place}" now, at the change's own time, instead of waiting
+  // for a second reading; departures sort before other items at equal times,
+  // so the diary reads "Departed", then the new location.
+  Future<void> _departIfLeftVisit(_LocationPoint point) async {
+    final visit = _activeVisit;
+    if (visit == null) return;
+    final distance = Geolocator.distanceBetween(
+      (visit[VisitsTable.latitude]! as num).toDouble(),
+      (visit[VisitsTable.longitude]! as num).toDouble(),
+      point.latitude,
+      point.longitude,
+    );
+    if (distance <= _departureRadiusMetres) return;
+    // Weather for the new place hasn't been fetched yet, so this is the
+    // weather where the user was.
+    final weatherId =
+        _departureStart?.weatherId ??
+        _lastWeather?[WeatherSnapshotsTable.id] as int?;
+    _outsideVisitSamples = 0;
+    _departureStart = null;
+    await _finishVisit(point, weatherId: weatherId);
+    await DiagnosticLogService.record(
+      'tracking',
+      'Departure recorded with the location change; '
+          'distance=${distance.round()}m',
+    );
   }
 
   // Retries context for the same stopped location without holding up tracking.
@@ -710,6 +855,7 @@ class BackgroundLocationService {
     );
     if (distance <= _departureRadiusMetres) {
       _outsideVisitSamples = 0;
+      _departureStart = null;
       final visitId = visit[VisitsTable.id]! as int;
       final arrivedAt = DateTime.parse(visit[VisitsTable.arrivedAt]! as String);
       if (_lastNeighbourhoodRefinement != visitId &&
@@ -735,13 +881,21 @@ class BackgroundLocationService {
     }
 
     _outsideVisitSamples += 1;
+    _departureStart ??= (
+      point: point,
+      weatherId: _lastWeather?[WeatherSnapshotsTable.id] as int?,
+    );
     if (_outsideVisitSamples < 2) return;
     _outsideVisitSamples = 0;
-    await _finishVisit(point);
+    final departure = _departureStart!;
+    _departureStart = null;
+    await _finishVisit(departure.point, weatherId: departure.weatherId);
     _startCandidate(point);
   }
 
-  Future<void> _finishVisit(_LocationPoint point) async {
+  // Ends the visit at [point], the first reading outside it, so the
+  // departure sorts before whatever was recorded at the new place.
+  Future<void> _finishVisit(_LocationPoint point, {int? weatherId}) async {
     final visit = _activeVisit!;
     final visitId = visit[VisitsTable.id]! as int;
     final placeId = visit[VisitsTable.placeId] as int?;
@@ -777,7 +931,7 @@ class BackgroundLocationService {
       placeId: placeId,
       visitId: visitId,
       tripId: tripId,
-      weatherSnapshotId: _lastWeather?[WeatherSnapshotsTable.id] as int?,
+      weatherSnapshotId: weatherId,
       confidence: (visit[VisitsTable.confidence]! as num).toDouble(),
     );
     _activeVisit = null;
@@ -1477,15 +1631,13 @@ class BackgroundLocationService {
           oldWeatherCode != null;
       if (!needsDailyBaseline &&
           weatherChanged &&
-          await _foldIntoWeatherBubble(
+          await _repeatsLatestWeather(
             dateKey,
             point,
             visitId: visit?[VisitsTable.id] as int?,
-            weatherSnapshotId: weatherId,
             temperatureCelsius: weather.temperature,
             weatherCode: weather.weatherCode,
           )) {
-        onTimelineChanged?.call();
         return true;
       }
 
@@ -1548,16 +1700,12 @@ class BackgroundLocationService {
     }
   }
 
-  // When the user hasn't moved and the day's newest bubble is a weather update,
-  // adds this reading to that bubble instead of inserting another one, e.g.
-  // "Weather changed from 10°C to 9°C, then 8°C, 7°C". Returns true when no
-  // new bubble is needed, including when the reading repeats the bubble's
-  // current weather (a duplicate from another tracker run).
-  Future<bool> _foldIntoWeatherBubble(
+  // True when the day's newest item is a weather update at this same place
+  // with this same weather, i.e. a duplicate saved by another tracker run.
+  Future<bool> _repeatsLatestWeather(
     String dateKey,
     _LocationPoint point, {
     required int? visitId,
-    required int weatherSnapshotId,
     required double temperatureCelsius,
     required int weatherCode,
   }) async {
@@ -1585,33 +1733,14 @@ class BackgroundLocationService {
     final oldCondition = oldCode == null
         ? null
         : OpenMeteoWeatherService.weatherLabel(oldCode);
-    if (oldTemperature == newTemperature && oldCondition == newCondition) {
-      await DiagnosticLogService.record(
-        'weather',
-        'Reading matches the current weather bubble; nothing added',
-      );
-      return true;
+    if (oldTemperature != newTemperature || oldCondition != newCondition) {
+      return false;
     }
-
-    final step = oldTemperature != newTemperature
-        ? '$newTemperature°C'
-        : newCondition;
-    final text = bubble.text.contains(', then ')
-        ? '${bubble.text}, $step'
-        : '${bubble.text}, then $step';
-    final extended = await _diaryDatabase.extendWeatherBubble(
-      bubble.id,
-      date: dateKey,
-      textData: text,
-      weatherSnapshotId: weatherSnapshotId,
+    await DiagnosticLogService.record(
+      'weather',
+      'Reading repeats the latest weather update; nothing added',
     );
-    if (extended) {
-      await DiagnosticLogService.record(
-        'database',
-        'Weather change added to existing bubble; date=$dateKey',
-      );
-    }
-    return extended;
+    return true;
   }
 
   // Builds a short sentence from the previous and current weather readings.

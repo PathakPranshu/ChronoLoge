@@ -20,7 +20,6 @@ typedef DiaryEntryMap = Map<String, Object?>;
 
 typedef LatestWeatherBubble = ({
   int id,
-  String text,
   int? visitId,
   double? latitude,
   double? longitude,
@@ -306,13 +305,12 @@ class DiaryDatabase {
   }
 
   // Returns the day's newest timeline item only when it is an automatic
-  // weather update, so a later reading at the same place can extend it.
+  // weather update, so a repeated reading at the same place can be skipped.
   Future<LatestWeatherBubble?> latestWeatherBubble(String date) async {
     final database = await _appDatabase.database;
     final rows = await database.rawQuery(
       '''
       SELECT timeline.${DiaryTimelineItemsTable.id},
-        timeline.${DiaryTimelineItemsTable.textData},
         timeline.${DiaryTimelineItemsTable.eventType},
         timeline.${DiaryTimelineItemsTable.source},
         timeline.${DiaryTimelineItemsTable.visitId},
@@ -340,7 +338,6 @@ class DiaryDatabase {
     }
     return (
       id: row[DiaryTimelineItemsTable.id]! as int,
-      text: row[DiaryTimelineItemsTable.textData] as String? ?? '',
       visitId: row[DiaryTimelineItemsTable.visitId] as int?,
       latitude: (row[LocationSnapshotsTable.latitude] as num?)?.toDouble(),
       longitude: (row[LocationSnapshotsTable.longitude] as num?)?.toDouble(),
@@ -348,32 +345,6 @@ class DiaryDatabase {
           (row[WeatherSnapshotsTable.temperatureCelsius] as num?)?.toDouble(),
       weatherCode: (row[WeatherSnapshotsTable.weatherCode] as num?)?.round(),
     );
-  }
-
-  // Points an existing weather bubble at a newer reading and updates its text.
-  Future<bool> extendWeatherBubble(
-    int id, {
-    required String date,
-    required String textData,
-    required int weatherSnapshotId,
-  }) async {
-    final database = await _appDatabase.database;
-    return database.transaction((transaction) async {
-      final updated = await transaction.update(
-        DiaryTimelineItemsTable.name,
-        {
-          DiaryTimelineItemsTable.textData: textData,
-          DiaryTimelineItemsTable.weatherSnapshotId: weatherSnapshotId,
-        },
-        where:
-            '${DiaryTimelineItemsTable.id} = ? AND '
-            '${DiaryTimelineItemsTable.entryDate} = ?',
-        whereArgs: [id, date],
-      );
-      if (updated == 0) return false;
-      await _touchEntry(transaction, date);
-      return true;
-    });
   }
 
   // Checks whether a particular automatic event was already saved today.
@@ -550,11 +521,14 @@ class DiaryDatabase {
     });
   }
 
-  // Replaces the editable content and media for one timeline item.
+  // Replaces the editable content and media for one timeline item. A note's
+  // text lives in text_data; on an automatic item the user's words go to
+  // user_note so the automatic text is kept.
   Future<void> updateTimelineItem(
     int id, {
     required String date,
-    required String textData,
+    required String text,
+    required bool isAutomatic,
     required String mood,
     required List<DiaryMediaInput> media,
   }) async {
@@ -563,7 +537,10 @@ class DiaryDatabase {
       final updated = await transaction.update(
         DiaryTimelineItemsTable.name,
         {
-          DiaryTimelineItemsTable.textData: textData,
+          if (isAutomatic)
+            DiaryTimelineItemsTable.userNote: text.isEmpty ? null : text
+          else
+            DiaryTimelineItemsTable.textData: text,
           DiaryTimelineItemsTable.mood: mood,
         },
         where:
@@ -663,7 +640,11 @@ class DiaryDatabase {
       WHERE timeline.${DiaryTimelineItemsTable.entryDate} = ?
         AND entry.${DiaryEntriesTable.deletedAt} IS NULL
         ${itemId == null ? '' : 'AND timeline.${DiaryTimelineItemsTable.id} = ?'}
-      ORDER BY timeline.${DiaryTimelineItemsTable.occurredAt} ASC
+      ORDER BY timeline.${DiaryTimelineItemsTable.occurredAt} ASC,
+        CASE timeline.${DiaryTimelineItemsTable.eventType}
+          WHEN 'departure' THEN 0 ELSE 1
+        END,
+        timeline.${DiaryTimelineItemsTable.id} ASC
       ''',
       [date, ?itemId],
     );
@@ -696,10 +677,16 @@ class DiaryDatabase {
           final landmark = row['landmark_name'] as String?;
           final neighbourhood = Neighbourhood.decode(row['neighbourhood']);
           final placeName = landmark ?? neighbourhood?.name;
+          // Stay updates show it too, so a day spent at a place reached on an
+          // earlier day still gets its photo (the timeline shows each photo
+          // once per day, on the first bubble that has it).
           final showsNeighbourhood = const {
             'new_place',
             'arrival',
             DiaryTimelineItemsTable.locationChangeEvent,
+            'day_baseline',
+            'weather',
+            'hourly_checkin',
           }.contains(row[DiaryTimelineItemsTable.eventType]);
           return {
             'id': row[DiaryTimelineItemsTable.id],
@@ -710,6 +697,7 @@ class DiaryDatabase {
               placeName,
               isLandmark: landmark != null,
             ),
+            'user_note': row[DiaryTimelineItemsTable.userNote] ?? '',
             'mood': row[DiaryTimelineItemsTable.mood],
             'media': mediaByTimelineId[id] ?? const <DiaryEntryMap>[],
             'source': row[DiaryTimelineItemsTable.source],
@@ -1005,6 +993,10 @@ class DiaryDatabase {
                   LOWER(timeline.${DiaryTimelineItemsTable.textData}), LOWER(?)
                 ) > 0 OR
                 INSTR(
+                  LOWER(COALESCE(timeline.${DiaryTimelineItemsTable.userNote}, '')),
+                  LOWER(?)
+                ) > 0 OR
+                INSTR(
                   LOWER(timeline.${DiaryTimelineItemsTable.mood}), LOWER(?)
                 ) > 0 OR
                 INSTR(LOWER(location.${LocationSnapshotsTable.locationLabel}), LOWER(?)) > 0 OR
@@ -1020,7 +1012,7 @@ class DiaryDatabase {
           )
         )
       ''',
-      whereArgs: List.filled(10, searchText),
+      whereArgs: List.filled(11, searchText),
       orderBy: '${DiaryEntriesTable.date} DESC',
     );
     return _attachMedia(database, rows);

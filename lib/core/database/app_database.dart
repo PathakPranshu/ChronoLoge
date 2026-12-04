@@ -204,6 +204,11 @@ class AppDatabase {
         DiaryEntriesTable.richText,
       ]);
     }
+    if (oldVersion < 17) {
+      await _addMissingTextColumns(database, DiaryTimelineItemsTable.name, [
+        DiaryTimelineItemsTable.userNote,
+      ]);
+    }
   }
 
   Future<void> _addMissingTextColumns(
@@ -293,6 +298,7 @@ class AppDatabase {
         ${DiaryTimelineItemsTable.entryDate} TEXT NOT NULL,
         ${DiaryTimelineItemsTable.occurredAt} TEXT NOT NULL,
         ${DiaryTimelineItemsTable.textData} TEXT NOT NULL DEFAULT '',
+        ${DiaryTimelineItemsTable.userNote} TEXT,
         ${DiaryTimelineItemsTable.mood} TEXT NOT NULL DEFAULT '',
         ${DiaryTimelineItemsTable.source} TEXT NOT NULL DEFAULT 'snippet',
         ${DiaryTimelineItemsTable.eventType} TEXT NOT NULL DEFAULT 'note',

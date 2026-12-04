@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../core/constants/media_constants.dart';
+import '../../../core/models/timeline_entry.dart';
 import '../../../core/models/timeline_item.dart';
+import '../../../core/services/background_location_service.dart';
 import '../../../core/services/neighbourhood.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/utils/file_helpers.dart';
@@ -19,6 +22,7 @@ import '../../../core/widgets/voice_memo_player.dart';
 import '../../entries/viewmodels/diary_view_model.dart';
 import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
+import '../../tracking/viewmodels/background_tracking_controller.dart';
 import '../viewmodels/today_view_model.dart';
 import 'voice_memo_dialog.dart';
 
@@ -271,12 +275,21 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     }
   }
 
-  Future<void> _deleteSnippet(TimelineItem item) async {
-    if (!await _confirmDelete('snippet')) return;
+  Future<void> _deleteSnippet(List<TimelineItem> items) async {
+    final many = items.length > 1;
+    if (!await _confirmDelete(many ? '${items.length} updates' : 'snippet')) {
+      return;
+    }
     try {
-      await ref.read(todayViewModelProvider.notifier).deleteSnippet(item);
+      await ref.read(todayViewModelProvider.notifier).deleteSnippets(items);
     } catch (_) {
-      if (mounted) _showError('Could not delete that snippet.');
+      if (mounted) {
+        _showError(
+          many
+              ? 'Could not delete those updates.'
+              : 'Could not delete that snippet.',
+        );
+      }
     }
   }
 
@@ -287,7 +300,11 @@ class _TodayPageState extends ConsumerState<TodayPage> {
         title: Text('Delete $itemName?'),
         content: itemName == 'snippet'
             ? null
-            : Text('This $itemName will be permanently removed.'),
+            : Text(
+                itemName.endsWith('updates')
+                    ? 'These $itemName will be permanently removed.'
+                    : 'This $itemName will be permanently removed.',
+              ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -337,7 +354,7 @@ class _TodayContent extends StatelessWidget {
   final ValueChanged<String> onMoodSelected;
   final ValueChanged<bool> onAutomaticModeChanged;
   final ValueChanged<TimelineItem> onEditSnippet;
-  final ValueChanged<TimelineItem> onDeleteSnippet;
+  final ValueChanged<List<TimelineItem>> onDeleteSnippet;
   final ValueChanged<String> onDeleteImage;
   final ValueChanged<String> onDeleteVoiceMemo;
   final VoidCallback onPickImages;
@@ -531,7 +548,7 @@ class _AutomaticDay extends StatefulWidget {
   final Widget heading;
   final TimeFormat timeFormat;
   final ValueChanged<TimelineItem> onItemTap;
-  final ValueChanged<TimelineItem> onItemDelete;
+  final ValueChanged<List<TimelineItem>> onItemDelete;
   @override
   State<_AutomaticDay> createState() => _AutomaticDayState();
 }
@@ -565,10 +582,9 @@ class _AutomaticDayState extends State<_AutomaticDay>
       _MomentFilter.places => items.where((item) => item.isPlaceEvent).toList(),
       _MomentFilter.personal => items.where((item) => item.isPersonal).toList(),
     };
+    final entries = groupTimeline(filtered);
     final photos = Neighbourhood.photoIndexes(
-      filtered.map(
-        (item) => item.imageLocations.isEmpty ? item.neighbourhood : null,
-      ),
+      entries.map((entry) => entry.neighbourhood),
     );
     final visits = items
         .where(
@@ -587,6 +603,7 @@ class _AutomaticDayState extends State<_AutomaticDay>
           sliver: SliverList.list(
             children: [
               widget.heading,
+              const _AlwaysLocationBanner(),
               _LocationCover(
                 today: today,
                 use24Hour: use24Hour,
@@ -701,19 +718,53 @@ class _AutomaticDayState extends State<_AutomaticDay>
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             sliver: SliverList.builder(
-              itemCount: filtered.length,
+              itemCount: entries.length,
               itemBuilder: (_, index) {
-                final item = filtered[index];
-                final editable = !item.source.startsWith('health:');
-                return JournalEventCard(
-                  key: ValueKey(item.id),
-                  item: item,
-                  use24Hour: use24Hour,
-                  isLast: index == filtered.length - 1,
-                  showPhoto: photos.contains(index),
-                  onEdit: editable ? () => widget.onItemTap(item) : null,
-                  onDelete: editable ? () => widget.onItemDelete(item) : null,
-                );
+                final isLast = index == entries.length - 1;
+                final showPhoto = photos.contains(index);
+                switch (entries[index]) {
+                  case StayEntry(
+                    :final head?,
+                    :final updates,
+                    :final merged,
+                    :final items,
+                  ):
+                    return JournalEventCard(
+                      key: ValueKey(head.id),
+                      item: head,
+                      updates: updates,
+                      merged: merged,
+                      use24Hour: use24Hour,
+                      isLast: isLast,
+                      showPhoto: showPhoto,
+                      onEdit: () => widget.onItemTap(head),
+                      onEditUpdate: widget.onItemTap,
+                      onDelete: () => widget.onItemDelete(items),
+                    );
+                  case StayEntry stay:
+                    return StayCard(
+                      key: ValueKey('stay-${stay.items.first.id}'),
+                      stay: stay,
+                      use24Hour: use24Hour,
+                      isLast: isLast,
+                      showPhoto: showPhoto,
+                      onEditItem: widget.onItemTap,
+                      onDelete: () => widget.onItemDelete(stay.items),
+                    );
+                  case SingleEntry(:final item):
+                    final editable = !item.source.startsWith('health:');
+                    return JournalEventCard(
+                      key: ValueKey(item.id),
+                      item: item,
+                      use24Hour: use24Hour,
+                      isLast: isLast,
+                      showPhoto: showPhoto,
+                      onEdit: editable ? () => widget.onItemTap(item) : null,
+                      onDelete: editable
+                          ? () => widget.onItemDelete([item])
+                          : null,
+                    );
+                }
               },
             ),
           ),
@@ -728,6 +779,104 @@ class _AutomaticDayState extends State<_AutomaticDay>
           ),
         const SliverToBoxAdapter(child: SizedBox(height: 96)),
       ],
+    );
+  }
+}
+
+// Asks for "Allow all the time" while tracking is limited without it. It
+// hides itself once the permission is granted (checked when the app resumes).
+class _AlwaysLocationBanner extends ConsumerStatefulWidget {
+  const _AlwaysLocationBanner();
+
+  @override
+  ConsumerState<_AlwaysLocationBanner> createState() =>
+      _AlwaysLocationBannerState();
+}
+
+class _AlwaysLocationBannerState extends ConsumerState<_AlwaysLocationBanner> {
+  bool _dismissed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = ref.watch(
+      backgroundTrackingControllerProvider.select((state) => state.value),
+    );
+    if (_dismissed || status == null || !status.wantsAlwaysPermission) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final message = switch (status) {
+      BackgroundTrackingStatus.activeWhileInUse =>
+        'Recording now. Choose "Allow all the time" so ChronoLoge can pick '
+            'up again after your phone restarts or the app is closed.',
+      BackgroundTrackingStatus.activeInAppOnly =>
+        'Recording only while ChronoLoge is open. Choose "Allow all the '
+            'time" so it can keep recording in the background.',
+      _ => 'Choose "Allow all the time" so ChronoLoge can record your day.',
+    };
+    final steps = defaultTargetPlatform == TargetPlatform.android
+        ? 'Permissions → Location → Allow all the time'
+        : 'Location → Always';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      color: colors.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.location_on_outlined,
+                  color: colors.onSecondaryContainer,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Keep your diary recording',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: colors.onSecondaryContainer,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              message,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSecondaryContainer,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'In app settings: $steps',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSecondaryContainer,
+              ),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => setState(() => _dismissed = true),
+                  child: const Text('Not now'),
+                ),
+                const SizedBox(width: 4),
+                FilledButton.tonal(
+                  onPressed: () => ref
+                      .read(backgroundTrackingControllerProvider.notifier)
+                      .openSettings(),
+                  child: const Text('Open settings'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -995,7 +1144,9 @@ class _SnippetDialogState extends State<_SnippetDialog> {
   bool _isClosing = false;
   bool _keepNewVoiceMemos = false;
 
+  // Automatic items can be saved empty, which removes the user's additions.
   bool get _canSave =>
+      (widget.item?.hasUserAdditions ?? false) ||
       _controller.text.trim().isNotEmpty ||
       _mood.isNotEmpty ||
       _retainedImageLocations.isNotEmpty ||
@@ -1013,7 +1164,14 @@ class _SnippetDialogState extends State<_SnippetDialog> {
   void initState() {
     super.initState();
     final item = widget.item;
-    _controller = TextEditingController(text: item?.text ?? '');
+    // On an automatic item the user edits only their own note.
+    _controller = TextEditingController(
+      text: item == null
+          ? ''
+          : item.isAutomatic
+          ? item.userNote
+          : item.text,
+    );
     _occurredAt = item?.occurredAt ?? DateTime.now();
     _mood = item?.mood ?? '';
     _retainedImageLocations = [...?item?.imageLocations];
@@ -1057,7 +1215,11 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        widget.item == null ? 'Add note' : 'Edit note',
+                        widget.item == null ||
+                                (widget.item!.isAutomatic &&
+                                    !widget.item!.hasUserAdditions)
+                            ? 'Add note'
+                            : 'Edit note',
                         style: theme.textTheme.headlineSmall,
                       ),
                     ),

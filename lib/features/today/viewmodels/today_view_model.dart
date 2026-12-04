@@ -280,7 +280,8 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       await _database.updateTimelineItem(
         original.id,
         date: original.dateKey,
-        textData: text.trim(),
+        text: text.trim(),
+        isAutomatic: original.isAutomatic,
         mood: mood,
         media: _mediaInputs(finalImages, finalVoiceMemos),
       );
@@ -315,16 +316,22 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     }
   }
 
-  Future<void> deleteSnippet(TimelineItem item) async {
+  // Deletes one timeline item, or every update in a grouped stay card.
+  Future<void> deleteSnippets(List<TimelineItem> items) async {
     final current = state.requireValue;
-    await _database.deleteTimelineItem(item.id, current.dateKey);
-    for (final location in [
-      ...item.imageLocations,
-      ...item.voiceMemoLocations,
-    ]) {
-      await deleteFileIfPresent(location);
+    try {
+      for (final item in items) {
+        await _database.deleteTimelineItem(item.id, current.dateKey);
+        for (final location in [
+          ...item.imageLocations,
+          ...item.voiceMemoLocations,
+        ]) {
+          await deleteFileIfPresent(location);
+        }
+      }
+    } finally {
+      await _reloadEntry(current.dateKey);
     }
-    await _reloadEntry(current.dateKey);
   }
 
   Future<void> setMood(String mood) async {

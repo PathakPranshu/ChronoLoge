@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/models/timeline_entry.dart';
 import '../../../core/services/neighbourhood.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
@@ -132,18 +133,18 @@ class _DiaryTimeline extends ConsumerWidget {
           );
         }
 
+        final entries = groupTimeline(state.timelineItems);
         final photoIndexes = Neighbourhood.photoIndexes(
-          state.timelineItems.map(
-            (item) => item.imageLocations.isEmpty ? item.neighbourhood : null,
-          ),
+          entries.map((entry) => entry.neighbourhood),
         );
+        final use24Hour = timeFormat == TimeFormat.hour24;
         return RefreshIndicator(
           onRefresh: () =>
               ref.read(diaryViewModelProvider(dateKey).notifier).refresh(),
           child: ListView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-            itemCount: state.timelineItems.length + 1,
+            itemCount: entries.length + 1,
             itemBuilder: (context, index) {
               if (index == 0) {
                 return Padding(
@@ -169,17 +170,44 @@ class _DiaryTimeline extends ConsumerWidget {
                   ),
                 );
               }
-              final item = state.timelineItems[index - 1];
-              return JournalEventCard(
-                key: ValueKey(item.id),
-                item: item,
-                use24Hour: timeFormat == TimeFormat.hour24,
-                showPhoto: photoIndexes.contains(index - 1),
-                isLast: index == state.timelineItems.length,
-                onEdit: item.source.startsWith('health:')
-                    ? null
-                    : () => showTimelineItemEditor(context, ref, item),
-              );
+              final showPhoto = photoIndexes.contains(index - 1);
+              final isLast = index == entries.length;
+              switch (entries[index - 1]) {
+                case StayEntry(:final head?, :final updates, :final merged):
+                  return JournalEventCard(
+                    key: ValueKey(head.id),
+                    item: head,
+                    updates: updates,
+                    merged: merged,
+                    use24Hour: use24Hour,
+                    showPhoto: showPhoto,
+                    isLast: isLast,
+                    onEdit: () => showTimelineItemEditor(context, ref, head),
+                    onEditUpdate: (item) =>
+                        showTimelineItemEditor(context, ref, item),
+                  );
+                case StayEntry stay:
+                  return StayCard(
+                    key: ValueKey('stay-${stay.items.first.id}'),
+                    stay: stay,
+                    use24Hour: use24Hour,
+                    showPhoto: showPhoto,
+                    isLast: isLast,
+                    onEditItem: (item) =>
+                        showTimelineItemEditor(context, ref, item),
+                  );
+                case SingleEntry(:final item):
+                  return JournalEventCard(
+                    key: ValueKey(item.id),
+                    item: item,
+                    use24Hour: use24Hour,
+                    showPhoto: showPhoto,
+                    isLast: isLast,
+                    onEdit: item.source.startsWith('health:')
+                        ? null
+                        : () => showTimelineItemEditor(context, ref, item),
+                  );
+              }
             },
           ),
         );
