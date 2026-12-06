@@ -51,6 +51,7 @@ class AppDatabase {
         ${DiaryImagesTable.entryDate} TEXT NOT NULL,
         ${DiaryImagesTable.imageLocation} TEXT NOT NULL,
         ${DiaryImagesTable.sortOrder} INTEGER NOT NULL DEFAULT 0,
+        ${DiaryImagesTable.deletedAt} TEXT,
         FOREIGN KEY (${DiaryImagesTable.entryDate})
           REFERENCES ${DiaryEntriesTable.name} (${DiaryEntriesTable.date})
           ON DELETE CASCADE,
@@ -93,6 +94,13 @@ class AppDatabase {
   ''');
 
       await _createDraftsTable(database);
+    }
+
+    if (oldVersion < 4) {
+      await database.execute('''
+        ALTER TABLE ${DiaryImagesTable.name}
+        ADD COLUMN ${DiaryImagesTable.deletedAt} TEXT
+      ''');
     }
   }
 

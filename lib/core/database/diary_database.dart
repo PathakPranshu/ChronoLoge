@@ -106,11 +106,32 @@ class DiaryDatabase {
 
       final nextOrder = result.single['next_order'] as int;
 
-      await transaction.insert(DiaryImagesTable.name, {
-        DiaryImagesTable.entryDate: date,
-        DiaryImagesTable.imageLocation: imageLocation,
-        DiaryImagesTable.sortOrder: nextOrder,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      final existingImages = await transaction.query(
+        DiaryImagesTable.name,
+        where:
+            '${DiaryImagesTable.entryDate} = ? AND '
+            '${DiaryImagesTable.imageLocation} = ?',
+        whereArgs: [date, imageLocation],
+        limit: 1,
+      );
+
+      if (existingImages.isEmpty) {
+        await transaction.insert(DiaryImagesTable.name, {
+          DiaryImagesTable.entryDate: date,
+          DiaryImagesTable.imageLocation: imageLocation,
+          DiaryImagesTable.sortOrder: nextOrder,
+        });
+      } else if (existingImages.first[DiaryImagesTable.deletedAt] != null) {
+        await transaction.update(
+          DiaryImagesTable.name,
+          {
+            DiaryImagesTable.deletedAt: null,
+            DiaryImagesTable.sortOrder: nextOrder,
+          },
+          where: '${DiaryImagesTable.id} = ?',
+          whereArgs: [existingImages.first[DiaryImagesTable.id]],
+        );
+      }
 
       await _touchEntry(transaction, date);
     });
@@ -121,12 +142,14 @@ class DiaryDatabase {
     final database = await _appDatabase.database;
 
     await database.transaction((transaction) async {
-      final deleted = await transaction.delete(
+      final deleted = await transaction.update(
         DiaryImagesTable.name,
+        {DiaryImagesTable.deletedAt: _timestamp()},
         where:
             '''
           ${DiaryImagesTable.entryDate} = ? AND
           ${DiaryImagesTable.imageLocation} = ? AND
+          ${DiaryImagesTable.deletedAt} IS NULL AND
           EXISTS (
             SELECT 1 FROM ${DiaryEntriesTable.name}
             WHERE ${DiaryEntriesTable.date} = ?
@@ -238,7 +261,7 @@ class DiaryDatabase {
       orderBy: '${DiaryEntriesTable.deletedAt} DESC',
     );
 
-    return _attachImages(database, rows);
+    return _attachImages(database, rows, includeDeletedImages: true);
   }
 
   // Restores a diary entry from the Recycle Bin.
@@ -297,20 +320,121 @@ class DiaryDatabase {
     );
   }
 
+  // Returns individually trashed images belonging to active diaries.
+  // Images belonging to trashed diaries remain grouped with their diary.
+  Future<List<Map<String, Object?>>> getTrashedImages() async {
+    final database = await _appDatabase.database;
+
+    return database.rawQuery('''
+      SELECT
+        images.${DiaryImagesTable.id} AS ${DiaryImagesTable.id},
+        images.${DiaryImagesTable.entryDate} AS ${DiaryImagesTable.entryDate},
+        images.${DiaryImagesTable.imageLocation} AS ${DiaryImagesTable.imageLocation},
+        images.${DiaryImagesTable.sortOrder} AS ${DiaryImagesTable.sortOrder},
+        images.${DiaryImagesTable.deletedAt} AS ${DiaryImagesTable.deletedAt}
+      FROM ${DiaryImagesTable.name} AS images
+      INNER JOIN ${DiaryEntriesTable.name} AS entries
+        ON entries.${DiaryEntriesTable.date} = images.${DiaryImagesTable.entryDate}
+      WHERE images.${DiaryImagesTable.deletedAt} IS NOT NULL
+        AND entries.${DiaryEntriesTable.deletedAt} IS NULL
+      ORDER BY images.${DiaryImagesTable.deletedAt} DESC
+    ''');
+  }
+
+  // Restores an individually trashed image belonging to an active diary.
+  Future<void> restoreImage(int imageId) async {
+    final database = await _appDatabase.database;
+
+    await database.rawUpdate(
+      '''
+      UPDATE ${DiaryImagesTable.name}
+      SET ${DiaryImagesTable.deletedAt} = NULL
+      WHERE ${DiaryImagesTable.id} = ?
+        AND ${DiaryImagesTable.deletedAt} IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+          FROM ${DiaryEntriesTable.name}
+          WHERE ${DiaryEntriesTable.date} = ${DiaryImagesTable.name}.${DiaryImagesTable.entryDate}
+            AND ${DiaryEntriesTable.deletedAt} IS NULL
+        )
+      ''',
+      [imageId],
+    );
+  }
+
+  // Permanently deletes an individually trashed image database row.
+  // The physical image file is intentionally preserved.
+  Future<void> permanentlyDeleteImage(int imageId) async {
+    final database = await _appDatabase.database;
+
+    await database.rawDelete(
+      '''
+      DELETE FROM ${DiaryImagesTable.name}
+      WHERE ${DiaryImagesTable.id} = ?
+        AND ${DiaryImagesTable.deletedAt} IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+          FROM ${DiaryEntriesTable.name}
+          WHERE ${DiaryEntriesTable.date} = ${DiaryImagesTable.name}.${DiaryImagesTable.entryDate}
+            AND ${DiaryEntriesTable.deletedAt} IS NULL
+        )
+      ''',
+      [imageId],
+    );
+  }
+
+  // Permanently removes individually trashed images older than the
+  // retention period, excluding images belonging to trashed diaries.
+  Future<int> permanentlyDeleteExpiredImages({int retentionDays = 30}) async {
+    if (retentionDays < 0) {
+      throw ArgumentError.value(
+        retentionDays,
+        'retentionDays',
+        'Must not be negative.',
+      );
+    }
+
+    final database = await _appDatabase.database;
+    final cutoff = DateTime.now()
+        .toUtc()
+        .subtract(Duration(days: retentionDays))
+        .toIso8601String();
+
+    return database.rawDelete(
+      '''
+      DELETE FROM ${DiaryImagesTable.name}
+      WHERE ${DiaryImagesTable.deletedAt} IS NOT NULL
+        AND ${DiaryImagesTable.deletedAt} < ?
+        AND EXISTS (
+          SELECT 1
+          FROM ${DiaryEntriesTable.name}
+          WHERE ${DiaryEntriesTable.date} = ${DiaryImagesTable.name}.${DiaryImagesTable.entryDate}
+            AND ${DiaryEntriesTable.deletedAt} IS NULL
+        )
+      ''',
+      [cutoff],
+    );
+  }
+
   // Combines entry rows with their ordered image locations.
   Future<List<DiaryEntryMap>> _attachImages(
     DatabaseExecutor database,
-    List<Map<String, Object?>> rows,
-  ) async {
+    List<Map<String, Object?>> rows, {
+    bool includeDeletedImages = false,
+  }) async {
     if (rows.isEmpty) return [];
 
-    final dates =
-        rows.map((row) => row[DiaryEntriesTable.date]! as String).toList()
-          ..sort();
+    final requestedDates = rows
+        .map((row) => row[DiaryEntriesTable.date]! as String)
+        .toSet();
+    final dates = requestedDates.toList()..sort();
 
     final imageRows = await database.query(
       DiaryImagesTable.name,
-      where: '${DiaryImagesTable.entryDate} BETWEEN ? AND ?',
+      where: includeDeletedImages
+          ? '${DiaryImagesTable.entryDate} BETWEEN ? AND ?'
+          : '${DiaryImagesTable.entryDate} BETWEEN ? AND ? AND '
+                '${DiaryImagesTable.deletedAt} IS NULL',
       whereArgs: [dates.first, dates.last],
       orderBy:
           '''
@@ -323,8 +447,12 @@ class DiaryDatabase {
 
     for (final imageRow in imageRows) {
       final date = imageRow[DiaryImagesTable.entryDate]! as String;
-      final location = imageRow[DiaryImagesTable.imageLocation]! as String;
 
+      // The date-range query can include entries not present in [rows].
+      // Attach images only to the exact diary entries being loaded.
+      if (!requestedDates.contains(date)) continue;
+
+      final location = imageRow[DiaryImagesTable.imageLocation]! as String;
       imagesByDate.putIfAbsent(date, () => []).add(location);
     }
 
@@ -344,7 +472,9 @@ class DiaryDatabase {
     final rows = await database.query(
       DiaryImagesTable.name,
       columns: [DiaryImagesTable.imageLocation],
-      where: '${DiaryImagesTable.entryDate} = ?',
+      where:
+          '${DiaryImagesTable.entryDate} = ? AND '
+          '${DiaryImagesTable.deletedAt} IS NULL',
       whereArgs: [date],
       orderBy: '${DiaryImagesTable.sortOrder} ASC',
     );
@@ -404,6 +534,7 @@ class DiaryDatabase {
       'text_data': row[DiaryEntriesTable.textData],
       'images_loc': imageLocations,
       'mood': row[DiaryEntriesTable.mood],
+      'deleted_at': row[DiaryEntriesTable.deletedAt],
     };
   }
 

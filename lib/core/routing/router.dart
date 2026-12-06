@@ -15,6 +15,7 @@ import '../../features/authentication/shared/providers/secure_storage_provider.d
 import '../../features/diary_drafts/ui/drafts_screen.dart';
 import '../../features/diary_drafts/ui/draft_editor_screen.dart';
 import '../../features/diary/ui/diary_screen.dart';
+import '../../features/trash/ui/views/trash_screen.dart';
 import '../../features/authentication/ui/login/login_screen.dart';
 import '../../features/authentication/ui/register/register_screen.dart';
 import '../../features/authentication/ui/security/views/pin_setup_screen.dart';
@@ -72,6 +73,10 @@ final goRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: Routes.diaryGenerationSettings,
         builder: (context, state) => const DiaryGenerationScreen(),
+      ),
+      GoRoute(
+        path: Routes.trash,
+        builder: (context, state) => const TrashScreen(),
       ),
       GoRoute(
         path: Routes.account,

@@ -182,6 +182,18 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: 3),
                     _SettingsTile(
+                      icon: Icons.delete_outline_rounded,
+                      iconColor: theme.colorScheme.onSecondaryFixedVariant,
+                      iconBgColor: theme.colorScheme.secondaryFixedDim,
+                      title: "Trash",
+                      subtitle: "Restore or permanently delete items",
+                      position: TilePosition.middle,
+                      onTap: () {
+                        context.push(Routes.trash);
+                      },
+                    ),
+                    const SizedBox(height: 3),
+                    _SettingsTile(
                       icon: Icons.backup_outlined,
                       iconColor: theme.colorScheme.onSecondaryFixedVariant,
                       iconBgColor: theme.colorScheme.secondaryFixedDim,

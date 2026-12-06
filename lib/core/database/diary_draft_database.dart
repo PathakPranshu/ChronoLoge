@@ -158,15 +158,21 @@ class DiaryDraftDatabase {
       // Read existing image references for today's diary.
       final existingImageRows = await transaction.query(
         DiaryImagesTable.name,
-        columns: [DiaryImagesTable.imageLocation, DiaryImagesTable.sortOrder],
+        columns: [
+          DiaryImagesTable.id,
+          DiaryImagesTable.imageLocation,
+          DiaryImagesTable.sortOrder,
+          DiaryImagesTable.deletedAt,
+        ],
         where: '${DiaryImagesTable.entryDate} = ?',
         whereArgs: [diaryDate],
         orderBy: '${DiaryImagesTable.sortOrder} ASC',
       );
 
-      final existingLocations = existingImageRows
-          .map((row) => row[DiaryImagesTable.imageLocation] as String)
-          .toSet();
+      final existingImagesByLocation = {
+        for (final row in existingImageRows)
+          row[DiaryImagesTable.imageLocation] as String: row,
+      };
 
       var nextOrder = existingImageRows.isEmpty
           ? 0
@@ -175,14 +181,32 @@ class DiaryDraftDatabase {
                     .reduce((a, b) => a > b ? a : b) +
                 1;
 
-      // Add only new images, avoiding duplicates.
+      final processedLocations = <String>{};
+
+      // Add new images and restore previously trashed images.
       for (final location in imageLocations) {
-        if (existingLocations.add(location)) {
+        if (!processedLocations.add(location)) continue;
+
+        final existingImage = existingImagesByLocation[location];
+
+        if (existingImage == null) {
           await transaction.insert(DiaryImagesTable.name, {
             DiaryImagesTable.entryDate: diaryDate,
             DiaryImagesTable.imageLocation: location,
             DiaryImagesTable.sortOrder: nextOrder,
           });
+
+          nextOrder++;
+        } else if (existingImage[DiaryImagesTable.deletedAt] != null) {
+          await transaction.update(
+            DiaryImagesTable.name,
+            {
+              DiaryImagesTable.deletedAt: null,
+              DiaryImagesTable.sortOrder: nextOrder,
+            },
+            where: '${DiaryImagesTable.id} = ?',
+            whereArgs: [existingImage[DiaryImagesTable.id]],
+          );
 
           nextOrder++;
         }

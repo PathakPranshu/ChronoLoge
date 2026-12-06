@@ -1,6 +1,6 @@
 abstract final class DatabaseConstants {
   static const name = 'chronologe.db';
-  static const version = 3;
+  static const version = 4;
 }
 
 abstract final class UserTable {
@@ -27,6 +27,7 @@ abstract final class DiaryImagesTable {
   static const entryDate = 'entry_date';
   static const imageLocation = 'image_location';
   static const sortOrder = 'sort_order';
+  static const deletedAt = 'deleted_at';
 }
 
 abstract final class DiaryDraftsTable {

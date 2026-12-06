@@ -7,6 +7,7 @@ abstract final class Routes {
   static const privacySecuritySettings = '/settings/privacy-security';
   static const changePin = '/change-pin';
   static const diaryGenerationSettings = '/settings/diary-generation';
+  static const trash = '/trash';
   static const drafts = '/drafts';
   static const draftEditor = '/draft-editor';
   static const diary = '/diary';
