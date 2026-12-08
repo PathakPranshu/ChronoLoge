@@ -4,6 +4,7 @@ import '../models/timeline_entry.dart';
 import '../models/timeline_item.dart';
 import '../services/trip_transport.dart';
 import '../utils/display_helpers.dart';
+import 'day_route_map.dart';
 import 'encrypted_media_image.dart';
 import 'neighbourhood_header.dart';
 import 'place_photo_button.dart';
@@ -28,12 +29,20 @@ import '../themes/app_tokens.dart';
         : (label: 'Diary moment', icon: Icons.radio_button_checked_outlined),
 };
 
+IconData transportIcon(TripTransport? transport) => switch (transport) {
+  TripTransport.walking => Icons.directions_walk_rounded,
+  TripTransport.cycling => Icons.directions_bike_rounded,
+  TripTransport.driving => Icons.directions_car_outlined,
+  TripTransport.train => Icons.train_rounded,
+  TripTransport.flight => Icons.flight_rounded,
+  TripTransport.moved || null => Icons.moving_rounded,
+};
+
 /// One rail and one card style for both today's diary and its saved version.
 class JournalEventCard extends StatelessWidget {
   const JournalEventCard({
     required this.item,
     required this.use24Hour,
-    required this.showPhoto,
     required this.isLast,
     this.onEdit,
     this.onDelete,
@@ -45,7 +54,6 @@ class JournalEventCard extends StatelessWidget {
 
   final TimelineItem item;
   final bool use24Hour;
-  final bool showPhoto;
   final bool isLast;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
@@ -144,20 +152,14 @@ class JournalEventCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: AppSpacing.xs),
-                // Without a Wikimedia photo on this card, Google Maps' photo
-                // of the place loads at the top in the same spot.
-                if (item.showsPlacePhoto &&
-                    !(showPhoto && place?.photo != null))
+                // Google Maps' photo of the place, at the top of the card.
+                if (item.showsPlacePhoto)
                   PlacePhoto(
                     timelineItemId: item.id,
                     placeName: place?.name ?? item.locationLabel,
                   ),
                 if (place != null)
-                  NeighbourhoodHeader(
-                    place: place,
-                    showPhoto: showPhoto,
-                    isNearby: item.isNearby,
-                  )
+                  NeighbourhoodHeader(place: place, isNearby: item.isNearby)
                 else if (name.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: AppSpacing.xs),
@@ -185,15 +187,7 @@ class JournalEventCard extends StatelessWidget {
                         if (item.weatherLabel.isNotEmpty)
                           _Detail(Icons.cloud_outlined, item.weatherLabel),
                         if (item.transport case final transport?)
-                          _Detail(switch (transport) {
-                            TripTransport.walking =>
-                              Icons.directions_walk_rounded,
-                            TripTransport.cycling =>
-                              Icons.directions_bike_rounded,
-                            TripTransport.driving =>
-                              Icons.directions_car_outlined,
-                            TripTransport.moved => Icons.moving_rounded,
-                          }, transport.label),
+                          _Detail(transportIcon(transport), transport.label),
                         if (showMood)
                           Text(
                             '$emoji ${item.mood}',
@@ -245,7 +239,6 @@ class StayCard extends StatelessWidget {
   const StayCard({
     required this.stay,
     required this.use24Hour,
-    required this.showPhoto,
     required this.isLast,
     this.onEditItem,
     this.onDelete,
@@ -254,7 +247,6 @@ class StayCard extends StatelessWidget {
 
   final StayEntry stay;
   final bool use24Hour;
-  final bool showPhoto;
   final bool isLast;
   final ValueChanged<TimelineItem>? onEditItem;
   final VoidCallback? onDelete;
@@ -325,7 +317,7 @@ class StayCard extends StatelessWidget {
                 ),
                 const SizedBox(height: AppSpacing.xs),
                 if (place != null)
-                  NeighbourhoodHeader(place: place, showPhoto: showPhoto)
+                  NeighbourhoodHeader(place: place)
                 else if (name.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: AppSpacing.xs),
@@ -354,6 +346,228 @@ class StayCard extends StatelessWidget {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The way between two places: the route on a small map, then each place
+/// passed (numbered like the map) and any weather or check-ins on the way.
+class TripCard extends StatelessWidget {
+  const TripCard({
+    required this.trip,
+    required this.use24Hour,
+    required this.isLast,
+    this.onEditItem,
+    this.onDelete,
+    this.onOpen,
+    super.key,
+  });
+
+  final TripEntry trip;
+  final bool use24Hour;
+  final bool isLast;
+  final ValueChanged<TimelineItem>? onEditItem;
+  final VoidCallback? onDelete;
+
+  /// Opens the trip's report (speeds, traffic and weather).
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final muted = colors.onSurfaceVariant;
+    final items = trip.items;
+    final points = trip.listed;
+    final transport = trip.to?.transport;
+    final km = trip.metres / 1000;
+    final start = formatClockTime(
+      (trip.from ?? items.first).occurredAt,
+      use24Hour: use24Hour,
+    );
+    final end = formatClockTime(
+      (trip.to ?? items.last).occurredAt,
+      use24Hour: use24Hour,
+    );
+    final withAdditions = items.where((item) => item.hasUserAdditions).toList();
+    final edit = onEditItem;
+    return _TimelineRail(
+      icon: transportIcon(transport),
+      accent: colors.primary,
+      isLast: isLast,
+      child: Card(
+        margin: const EdgeInsets.only(bottom: AppSpacing.md),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onOpen,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.md,
+              AppSpacing.md,
+              AppSpacing.md,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            '$start – $end',
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: colors.primary,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            'On the way',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (onDelete != null)
+                      IconButton(
+                        tooltip: 'Delete these updates',
+                        onPressed: onDelete,
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 18,
+                        icon: Icon(Icons.close_rounded, color: colors.primary),
+                      ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${transport?.label ?? 'Travelled'}'
+                          '${km >= .1 ? ' · ${km.toStringAsFixed(km < 10 ? 1 : 0)} km' : ''}',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (onOpen != null)
+                        Icon(Icons.chevron_right_rounded, color: muted),
+                    ],
+                  ),
+                ),
+                TripRouteMap(trip: trip),
+                // The places passed stay folded away until asked for.
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: EdgeInsets.zero,
+                  shape: const Border(),
+                  collapsedShape: const Border(),
+                  title: Text(
+                    '${points.length} ${points.length == 1 ? 'place' : 'places'} passed',
+                    style: theme.textTheme.labelLarge?.copyWith(color: muted),
+                  ),
+                  children: [
+                    for (final item in items)
+                      if (points.indexOf(item) case final index when index >= 0)
+                        _TripPointRow(
+                          item: item,
+                          number: index + 1,
+                          use24Hour: use24Hour,
+                          onTap: edit == null ? null : () => edit(item),
+                        )
+                      else if (!trip.points.contains(item))
+                        _StayUpdateRow(
+                          item: item,
+                          use24Hour: use24Hour,
+                          onTap: edit == null ? null : () => edit(item),
+                        ),
+                  ],
+                ),
+                if (withAdditions.isNotEmpty) ...[
+                  const _AdditionsDivider(),
+                  _AdditionsList(
+                    items: withAdditions,
+                    use24Hour: use24Hour,
+                    showTimes: true,
+                    onEdit: edit,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One place passed on a trip, numbered like its pin on the trip's map.
+class _TripPointRow extends StatelessWidget {
+  const _TripPointRow({
+    required this.item,
+    required this.number,
+    required this.use24Hour,
+    this.onTap,
+  });
+
+  final TimelineItem item;
+  final int number;
+  final bool use24Hour;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final place = item.neighbourhood?.name ?? item.locationLabel;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 64,
+              child: Text(
+                formatClockTime(item.occurredAt, use24Hour: use24Hour),
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            CircleAvatar(
+              radius: 9,
+              backgroundColor: colors.primary,
+              child: Text(
+                '$number',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colors.onPrimary,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Text(
+                place.isEmpty
+                    ? 'Passed by'
+                    : item.isNearby
+                    ? 'Near $place'
+                    : place,
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
+          ],
         ),
       ),
     );

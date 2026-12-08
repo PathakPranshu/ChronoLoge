@@ -4,18 +4,26 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
+import 'account_storage.dart';
 import 'database_constants.dart';
 import 'database_key_provider.dart';
 
-/// Opens the one encrypted SQLite database used by the whole app.
+/// Opens one account's encrypted SQLite diary.
 ///
 /// This file only creates tables and handles schema versions. Feature-specific
 /// queries live in DiaryDatabase, TrackingDatabase, and SettingsDatabase.
 class AppDatabase {
-  AppDatabase({DatabaseKeyProvider? keyProvider, this.singleInstance = true})
-    : _keyProvider = keyProvider ?? DatabaseKeyProvider();
+  AppDatabase(
+    this.account, {
+    DatabaseKeyProvider? keyProvider,
+    this.singleInstance = true,
+  }) : _keyProvider =
+           keyProvider ?? DatabaseKeyProvider(account.databaseKeyName);
 
+  final AccountStorage account;
   final DatabaseKeyProvider _keyProvider;
+
+  /// False for the background worker's own short-lived connection.
   final bool singleInstance;
   Future<Database>? _databaseFuture;
 
@@ -31,12 +39,11 @@ class AppDatabase {
     return _databaseFuture = opening;
   }
 
-  Future<String> get filePath async {
-    final databasePath = await getDatabasesPath();
-    return path.join(databasePath, DatabaseConstants.name);
-  }
+  Future<String> get filePath => account.databasePath;
 
   Future<Database> _open() async {
+    // The background worker opens the diary of whoever last used the app.
+    if (singleInstance) await AccountStorage.setActive(account.userId);
     final fullPath = await filePath;
     final password = await _keyProvider.getOrCreateKey(
       hasExistingDatabase: await databaseExists(fullPath),
@@ -178,16 +185,6 @@ class AppDatabase {
         DiaryEntriesTable.summaryGeneratedAt,
       ]);
     }
-    if (oldVersion < 12) {
-      await _addMissingTextColumns(database, VisitsTable.name, [
-        VisitsTable.landmarkName,
-      ]);
-    }
-    if (oldVersion < 13) {
-      await _addMissingTextColumns(database, VisitsTable.name, [
-        VisitsTable.neighbourhood,
-      ]);
-    }
     if (oldVersion < 14) {
       await _addMissingTextColumns(database, LocationSnapshotsTable.name, [
         LocationSnapshotsTable.neighbourhood,
@@ -208,6 +205,27 @@ class AppDatabase {
       await _addMissingTextColumns(database, DiaryTimelineItemsTable.name, [
         DiaryTimelineItemsTable.userNote,
       ]);
+    }
+    if (oldVersion < 18) {
+      await _addMissingTextColumns(database, PlacesTable.name, [
+        PlacesTable.address,
+      ]);
+    }
+    if (oldVersion < 19) {
+      // A stay's name moved from each visit to its place.
+      await _addMissingTextColumns(database, PlacesTable.name, [
+        PlacesTable.neighbourhood,
+      ]);
+      final visitColumns = await database.rawQuery('PRAGMA table_info(visits)');
+      if (visitColumns.any((column) => column['name'] == 'neighbourhood')) {
+        await database.execute('''
+          UPDATE places SET neighbourhood = (
+            SELECT neighbourhood FROM visits
+            WHERE visits.place_id = places.id AND neighbourhood IS NOT NULL
+            ORDER BY arrived_at DESC LIMIT 1
+          ) WHERE is_user_named = 0
+        ''');
+      }
     }
   }
 
@@ -350,9 +368,7 @@ class AppDatabase {
         ${LocationSamplesTable.latitude} REAL NOT NULL,
         ${LocationSamplesTable.longitude} REAL NOT NULL,
         ${LocationSamplesTable.accuracyMetres} REAL NOT NULL,
-        ${LocationSamplesTable.speedMetresSecond} REAL NOT NULL DEFAULT 0,
-        ${LocationSamplesTable.activity} TEXT NOT NULL DEFAULT 'unknown',
-        ${LocationSamplesTable.activityConfidence} INTEGER NOT NULL DEFAULT 0
+        ${LocationSamplesTable.speedMetresSecond} REAL NOT NULL DEFAULT 0
       )
     ''');
 
@@ -392,7 +408,9 @@ class AppDatabase {
         ${PlacesTable.lastVisitedAt} TEXT NOT NULL,
         ${PlacesTable.visitCount} INTEGER NOT NULL DEFAULT 0,
         ${PlacesTable.isConfirmed} INTEGER NOT NULL DEFAULT 0,
-        ${PlacesTable.isIgnored} INTEGER NOT NULL DEFAULT 0
+        ${PlacesTable.isIgnored} INTEGER NOT NULL DEFAULT 0,
+        ${PlacesTable.address} TEXT,
+        ${PlacesTable.neighbourhood} TEXT
       )
     ''');
 
@@ -414,8 +432,6 @@ class AppDatabase {
         ${VisitsTable.longitude} REAL NOT NULL,
         ${VisitsTable.confidence} REAL NOT NULL DEFAULT 0,
         ${VisitsTable.isFirstVisit} INTEGER NOT NULL DEFAULT 0,
-        ${VisitsTable.landmarkName} TEXT,
-        ${VisitsTable.neighbourhood} TEXT,
         FOREIGN KEY (${VisitsTable.placeId})
           REFERENCES ${PlacesTable.name} (${PlacesTable.id})
           ON DELETE SET NULL
@@ -511,17 +527,10 @@ class AppDatabase {
   }
 
   Future<void> _seedTrackingSettings(Database database) async {
-    const values = {
-      DiarySettingsKeys.automaticTracking: 'true',
-      'location_retention_days': '14',
-      'weather_refresh_minutes': '60',
-    };
-    for (final entry in values.entries) {
-      await database.insert(SettingsTable.name, {
-        SettingsTable.setting: entry.key,
-        SettingsTable.value: entry.value,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    }
+    await database.insert(SettingsTable.name, {
+      SettingsTable.setting: DiarySettingsKeys.automaticTracking,
+      SettingsTable.value: 'true',
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
   Future<void> _createSettingsTable(Database database) async {

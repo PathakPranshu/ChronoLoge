@@ -16,6 +16,8 @@ const {
   loadPlacePhoto,
 } = require("./place-photo");
 const { identifyPlace, isUsableNamingFix } = require("./identify-place");
+const { cleanQuery, placeLocation, searchPlaces } = require("./place-search");
+const { findTransitStops, parsePoints } = require("./transit-stops");
 const { parseDiaryRequest, generateDiaryDraft } = require("./generate-diary-draft");
 
 initializeApp();
@@ -72,6 +74,7 @@ exports.lookupReviewedVenue = onCall({
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to look up a venue.");
   const fix = request.data ?? {};
   if (fix.action === "photo") return lookupPlacePhoto(fix);
+  if (fix.action === "search" || fix.action === "place") return findSavedPlace(fix);
   if (!isUsableFix(fix)) {
     console.info("Reviewed venue lookup outcome: unusable_fix");
     return { placeId: null };
@@ -104,6 +107,27 @@ exports.lookupReviewedVenue = onCall({
     throw new HttpsError("unavailable", "Venue lookup is temporarily unavailable.");
   }
 });
+
+// Finds a place to save, such as Home or Work: "search" suggests places as the
+// user types, "place" returns where the chosen one is.
+async function findSavedPlace(data) {
+  try {
+    if (data.action === "search") {
+      const query = cleanQuery(data.query);
+      if (!query) return { suggestions: [] };
+      return {
+        suggestions: await searchPlaces({ query, near: data, key: placesKey.value() }),
+      };
+    }
+    if (!isPlaceId(data.placeId)) {
+      throw new HttpsError("invalid-argument", "A place ID is required.");
+    }
+    return { place: await placeLocation({ placeId: data.placeId, key: placesKey.value() }) };
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    throw new HttpsError("unavailable", "Place search is temporarily unavailable.");
+  }
+}
 
 // Loads one preview on demand and returns only what is needed to display it.
 async function lookupPlacePhoto(data) {
@@ -157,6 +181,32 @@ exports.identifyPlace = onCall({
   } catch (_) {
     // Provider errors may contain request details. Keep them off the client and out of logs.
     throw new HttpsError("unavailable", "Place naming is temporarily unavailable.");
+  }
+});
+
+// Checks a long trip's start, end and pauses for airports and railway
+// stations. Called once per trip of 20 km or more.
+exports.findTransitStops = onCall({
+  region: "asia-south1",
+  // Anyone can reach it, like every callable; the sign-in check is below.
+  invoker: "public",
+  secrets: [placesKey],
+  minInstances: 0,
+  maxInstances: 2,
+  timeoutSeconds: 20,
+}, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to check a trip.");
+  const points = parsePoints(request.data);
+  if (!points) throw new HttpsError("invalid-argument", "Send 1 to 6 points.");
+  if (!await reserveRequest(request.auth.uid, "transit-stop-quota", 100, 10)) {
+    throw new HttpsError("resource-exhausted", "Today's trip check limit has been reached.");
+  }
+  try {
+    const stops = await findTransitStops({ points, key: placesKey.value() });
+    console.info(`Transit stops: ${stops.map((stop) => stop ?? "none").join(", ")}`);
+    return { stops };
+  } catch (_) {
+    throw new HttpsError("unavailable", "Trip checks are temporarily unavailable.");
   }
 });
 

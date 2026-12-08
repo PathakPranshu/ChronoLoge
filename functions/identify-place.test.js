@@ -27,13 +27,17 @@ test("names a café the user is standing at", () => {
   assert.equal(match.name, "Third Wave Coffee");
   assert.equal(match.primaryType, "cafe");
   assert.equal(match.typeLabel, "cafe");
+  assert.equal(match.summary, null);
   assert.equal(match.large, false);
 });
 
 test("names a large government building whose pin is far from the user", () => {
-  const match = matchNamedPlace(fix, [place("Vidhana Soudha", 110, "government_office", 40000)]);
+  const building = place("Vidhana Soudha", 110, "government_office", 40000);
+  building.editorialSummary = { text: "Seat of the state legislature." };
+  const match = matchNamedPlace(fix, [building]);
   assert.equal(match.name, "Vidhana Soudha");
   assert.equal(match.large, true);
+  assert.equal(match.summary, "Seat of the state legislature.");
 });
 
 test("ignores a small shop whose pin is too far away", () => {

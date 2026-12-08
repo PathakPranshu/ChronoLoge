@@ -3,6 +3,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../models/timeline_entry.dart';
+import '../models/trip_report.dart';
 import '../models/timeline_item.dart';
 import '../utils/display_helpers.dart';
 import 'journal_event_card.dart';
@@ -11,10 +13,19 @@ import '../themes/app_tokens.dart';
 
 /// Background check-ins at the same place add noise to a route. Keep the
 /// actual movement events and pinned personal moments, in their saved order.
+/// Places passed on the way between two stops are only drawn in the line.
 List<TimelineItem> routeEvents(List<TimelineItem> items) {
+  final onTheWay = {
+    for (final entry in groupTimeline(items))
+      if (entry is TripEntry) ...entry.items.map((item) => item.id),
+  };
   final positioned = items.where((item) => item.position != null);
   final route = positioned
-      .where((item) => item.isPlaceEvent || item.isPersonal)
+      .where(
+        (item) =>
+            item.isPersonal ||
+            (item.isPlaceEvent && !onTheWay.contains(item.id)),
+      )
       .toList();
   if (route.isEmpty && positioned.isNotEmpty) route.add(positioned.first);
   return route;
@@ -87,6 +98,12 @@ class _DayRouteMapState extends State<DayRouteMap> {
     final stops = routeEvents(widget.items);
     final current = widget.currentPosition;
     final points = [for (final stop in stops) stop.position!];
+    // The line still follows every place passed, not just the stops.
+    final line = [
+      for (final item in widget.items)
+        if (item.position != null && (item.isPlaceEvent || item.isPersonal))
+          item.position!,
+    ];
     final visible = <LatLng>{...points, ?current}.toList();
     if (visible.isEmpty) {
       return Card(
@@ -167,11 +184,11 @@ class _DayRouteMapState extends State<DayRouteMap> {
                       userAgentPackageName: 'com.example.chronologe',
                       maxNativeZoom: 19,
                     ),
-                    if (points.length > 1)
+                    if (line.length > 1)
                       PolylineLayer(
                         polylines: [
                           Polyline(
-                            points: points,
+                            points: line,
                             color: colors.primary,
                             strokeWidth: 3.5,
                             pattern: const StrokePattern.dotted(),
@@ -354,7 +371,7 @@ class _DayRouteMapState extends State<DayRouteMap> {
           Text('Along the way', style: Theme.of(context).textTheme.titleLarge),
           if (points.length > 1)
             Text(
-              'The dotted line connects recorded moments.',
+              'The dotted line follows where you went.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           const SizedBox(height: AppSpacing.sm),
@@ -406,20 +423,148 @@ class _DayRouteMapState extends State<DayRouteMap> {
   final _mapAnchor = GlobalKey();
 }
 
+/// A small, still map of one trip: where it started (hollow dot), the line
+/// through every point, the numbered places the card lists and where it
+/// ended (filled dot).
+///
+/// With [stretches] (the trip report), the line follows every GPS reading
+/// and stretches below [slowKmh] are red.
+class TripRouteMap extends StatelessWidget {
+  const TripRouteMap({
+    required this.trip,
+    this.height = 170,
+    this.stretches = const [],
+    this.interactive = false,
+    super.key,
+  });
+
+  final TripEntry trip;
+  final double height;
+  final List<TripStretch> stretches;
+  final bool interactive;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final route = trip.route;
+    if (route.isEmpty) return const SizedBox.shrink();
+    final listed = trip.listed;
+    final few = listed.length <= 9;
+    Marker end(LatLng point, {required bool filled}) => Marker(
+      point: point,
+      width: 16,
+      height: 16,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: filled ? colors.primary : colors.surface,
+          border: Border.all(color: colors.primary, width: 3),
+        ),
+      ),
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox(
+        height: height,
+        child: FlutterMap(
+          // A new map when the trip grows, so it fits the whole route again.
+          key: ValueKey(Object.hashAll(route)),
+          options: MapOptions(
+            initialCenter: route.first,
+            initialZoom: 15,
+            initialCameraFit: route.length > 1
+                ? CameraFit.coordinates(
+                    coordinates: route,
+                    padding: const EdgeInsets.all(28),
+                    maxZoom: 16,
+                  )
+                : null,
+            // On the timeline it's a still picture, so it doesn't fight the
+            // scrolling.
+            interactionOptions: InteractionOptions(
+              flags: interactive
+                  ? InteractiveFlag.all & ~InteractiveFlag.rotate
+                  : InteractiveFlag.none,
+            ),
+          ),
+          children: [
+            const RouteBackdrop(),
+            TileLayer(
+              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+              userAgentPackageName: 'com.example.chronologe',
+              maxNativeZoom: 19,
+            ),
+            if (stretches.isNotEmpty)
+              PolylineLayer(
+                polylines: [
+                  for (final stretch in stretches)
+                    Polyline(
+                      points: [stretch.from, stretch.to],
+                      color: stretch.kmh < slowKmh
+                          ? colors.error
+                          : colors.primary,
+                      strokeWidth: 4.5,
+                    ),
+                ],
+              )
+            else if (route.length > 1)
+              PolylineLayer(
+                polylines: [
+                  Polyline(
+                    points: route,
+                    color: colors.primary,
+                    strokeWidth: 3.5,
+                  ),
+                ],
+              ),
+            MarkerLayer(
+              markers: [
+                if (trip.from?.position case final start?)
+                  end(start, filled: false),
+                // Numbers match the list below; past 9 they overlap, so
+                // the places become small dots.
+                for (final (index, point) in listed.indexed)
+                  Marker(
+                    point: point.position!,
+                    width: few ? 24 : 9,
+                    height: few ? 24 : 9,
+                    child: few
+                        ? _PointNumber(index + 1, selected: true, size: 24)
+                        : DecoratedBox(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: colors.primary,
+                            ),
+                          ),
+                  ),
+                if (trip.to?.position case final finish?)
+                  end(finish, filled: true),
+              ],
+            ),
+            const SimpleAttributionWidget(
+              source: Text('OpenStreetMap contributors'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _PointNumber extends StatelessWidget {
-  const _PointNumber(this.number, {required this.selected});
+  const _PointNumber(this.number, {required this.selected, this.size = 36});
   final int number;
   final bool selected;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Container(
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
       alignment: Alignment.center,
-      width: 36,
-      height: 36,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
         color: selected ? colors.primary : colors.surface,
         shape: BoxShape.circle,

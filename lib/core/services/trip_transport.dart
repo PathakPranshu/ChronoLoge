@@ -7,7 +7,9 @@ enum TripTransport {
   moved('Moved'),
   walking('Walking'),
   cycling('Cycling'),
-  driving('Driving');
+  driving('Driving'),
+  train('Train'),
+  flight('Flight');
 
   const TripTransport(this.label);
 
@@ -18,6 +20,8 @@ enum TripTransport {
     'walking' => walking,
     'cycling' => cycling,
     'driving' => driving,
+    'train' => train,
+    'flight' => flight,
     _ => moved,
   };
 
@@ -30,6 +34,8 @@ enum TripTransport {
         _ => moved,
       };
 }
+
+typedef TripPoint = ({double latitude, double longitude});
 
 typedef TripMotionChange = ({DateTime at, TripTransport mode});
 
@@ -124,5 +130,99 @@ TripTransport classifyTripTransport(Iterable<TrackingRow> samples) {
   for (final vote in votes.entries) {
     if (vote.value >= 2 && vote.value * 4 >= segmentCount * 3) return vote.key;
   }
+  return _byAverageSpeed(samples.toList());
+}
+
+// Too few clear speed readings: the average speed decides, but only when
+// there's a reading at least every 4 minutes. A big jump with no readings
+// stays Moved, and so does cycling pace, which slow traffic also has.
+TripTransport _byAverageSpeed(List<TrackingRow> samples) {
+  final usable = samples
+      .where(
+        (sample) =>
+            (sample[LocationSamplesTable.accuracyMetres]! as num) <= 100,
+      )
+      .toList();
+  if (usable.length < 3) return TripTransport.moved;
+  var metres = 0.0;
+  for (var i = 1; i < usable.length; i++) {
+    if (_time(usable[i]).difference(_time(usable[i - 1])).inSeconds > 240) {
+      return TripTransport.moved;
+    }
+    metres += _metres(_point(usable[i - 1]), _point(usable[i]));
+  }
+  final seconds = _time(usable.last).difference(_time(usable.first)).inSeconds;
+  final speed = metres / seconds;
+  if (speed >= 0.6 && speed <= 2) return TripTransport.walking;
+  if (speed >= 11 && speed <= 45) return TripTransport.driving;
   return TripTransport.moved;
 }
+
+/// A flight or a train ride, from what Google found at the trip's points:
+/// [stops] is the start, the places it paused, then the end, each
+/// 'airport', 'station' or null. Empty when the check couldn't run.
+TripTransport? classifyLongTrip({
+  required double metres,
+  required Duration time,
+  required List<String?> stops,
+}) {
+  final hours = time.inSeconds.clamp(1, 1 << 31) / 3600;
+  final kmh = metres / 1000 / hours;
+  final start = stops.firstOrNull;
+  final end = stops.length > 1 ? stops.last : null;
+  final onTheWay = stops.length > 2 ? stops.sublist(1, stops.length - 1) : [];
+  // Airport, then no data, then far away: a flight. Nothing on the ground
+  // averages 250 km/h either.
+  final atAirport = start == 'airport' || end == 'airport';
+  if (metres >= 100000 && ((atAirport && kmh >= 100) || kmh >= 250)) {
+    return TripTransport.flight;
+  }
+  // From or to a station, stopping at more stations on the way: a train.
+  final atEnds = [start, end].where((stop) => stop == 'station').length;
+  final passed = onTheWay.where((stop) => stop == 'station').length;
+  if (atEnds > 0 && atEnds + passed >= 3) return TripTransport.train;
+  return null;
+}
+
+/// Up to four places a long trip paused at (slowest readings first), each
+/// 2 km from the others and from [ends], to look for stations on the way.
+List<TripPoint> tripPauses(
+  Iterable<TrackingRow> samples,
+  List<TripPoint> ends,
+) {
+  final sorted =
+      samples
+          .where(
+            (sample) =>
+                (sample[LocationSamplesTable.accuracyMetres]! as num) <= 100,
+          )
+          .toList()
+        ..sort(
+          (a, b) => (a[LocationSamplesTable.speedMetresSecond]! as num)
+              .compareTo(b[LocationSamplesTable.speedMetresSecond]! as num),
+        );
+  final pauses = <TripPoint>[];
+  for (final sample in sorted) {
+    final point = _point(sample);
+    if ([...ends, ...pauses].every((other) => _metres(other, point) >= 2000)) {
+      pauses.add(point);
+    }
+    if (pauses.length == 4) break;
+  }
+  return pauses;
+}
+
+DateTime _time(TrackingRow sample) =>
+    DateTime.parse(sample[LocationSamplesTable.recordedAt]! as String);
+
+TripPoint _point(TrackingRow sample) => (
+  latitude: (sample[LocationSamplesTable.latitude]! as num).toDouble(),
+  longitude: (sample[LocationSamplesTable.longitude]! as num).toDouble(),
+);
+
+double _metres(TripPoint a, TripPoint b) => Geolocator.distanceBetween(
+  a.latitude,
+  a.longitude,
+  b.latitude,
+  b.longitude,
+);

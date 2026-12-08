@@ -289,7 +289,7 @@ class _EntryEditor extends StatelessWidget {
           style: theme.textTheme.headlineSmall,
           readOnly: isGeneratingSummary,
           textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(hintText: 'Title'),
+          decoration: journalTitleDecoration(context),
         ),
         const SizedBox(height: AppSpacing.xl),
         JournalEditor(

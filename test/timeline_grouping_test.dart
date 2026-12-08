@@ -12,10 +12,12 @@ TimelineItem _item(
   String label = 'White House',
   String mood = '',
   LatLng? position,
+  DateTime? at,
 }) => TimelineItem(
   id: _nextId++,
   dateKey: '2026-12-04',
-  occurredAt: DateTime(2026, 12, 4, 7).add(Duration(minutes: _nextId * 10)),
+  occurredAt:
+      at ?? DateTime(2026, 12, 4, 7).add(Duration(minutes: _nextId * 10)),
   text: '',
   mood: mood,
   imageLocations: const [],
@@ -43,6 +45,7 @@ List<String> _shape(List<TimelineEntry> entries) => [
             '+${updates.length}',
       StayEntry(:final items) => 'stay(${items.length})',
       SingleEntry(:final item) => item.eventType,
+      TripEntry(:final items) => 'trip(${items.length})',
     },
 ];
 
@@ -76,7 +79,7 @@ void main() {
       'note',
       'weather',
       'departure',
-      'location_change',
+      'trip(1)',
     ]);
   });
 
@@ -97,7 +100,7 @@ void main() {
         position: const LatLng(48.8590, 2.2950),
       ),
     ]);
-    expect(_shape(entries), ['weather', 'departure', 'location_change+1']);
+    expect(_shape(entries), ['weather', 'departure', 'trip(2)']);
   });
 
   test('a first visit at the spot just moved to takes over that card', () {
@@ -119,6 +122,78 @@ void main() {
       _item('arrival', visitId: 8, position: _whiteHouse),
     ]);
     expect(_shape(entries), ['location_change', 'arrival']);
+  });
+
+  test('location updates between leaving and arriving become one trip', () {
+    final entries = groupTimeline([
+      _item('departure', visitId: 7, position: _whiteHouse),
+      _item('location_change', visitId: null, position: const LatLng(39, -77)),
+      _item('weather', visitId: null, position: const LatLng(39.5, -77)),
+      _item('location_change', visitId: null, position: const LatLng(40, -77)),
+      _item('location_change', visitId: null, position: const LatLng(41, -77)),
+      _item('arrival', visitId: 8, position: const LatLng(42, -77)),
+    ]);
+    expect(_shape(entries), ['departure', 'trip(4)', 'arrival']);
+    final trip = entries[1] as TripEntry;
+    expect(trip.from, entries.first.items.single);
+    expect(trip.to?.eventType, 'arrival');
+    expect(trip.points, hasLength(3));
+    expect(trip.route, hasLength(5));
+    expect(trip.metres, greaterThan(300000));
+  });
+
+  test('two location updates in a row are a trip; one is not', () {
+    expect(
+      _shape(
+        groupTimeline([
+          _item('location_change', visitId: null, position: _paris),
+          _item('location_change', visitId: null, position: _whiteHouse),
+        ]),
+      ),
+      ['trip(2)'],
+    );
+    expect(_shape(groupTimeline([_item('location_change', visitId: null)])), [
+      'location_change',
+    ]);
+  });
+
+  test('a trip lists one place every 5 minutes but maps them all', () {
+    final start = DateTime(2026, 12, 4, 9);
+    final trip = TripEntry(
+      items: [
+        for (var minute = 0; minute < 12; minute++)
+          _item(
+            'location_change',
+            visitId: null,
+            position: LatLng(48.85 + minute / 100, 2.29),
+            at: start.add(Duration(minutes: minute)),
+          ),
+      ],
+    );
+    expect(trip.points, hasLength(12));
+    expect(trip.route, hasLength(12));
+    expect(
+      [for (final item in trip.listed) item.occurredAt.minute],
+      [0, 5, 10],
+    );
+  });
+
+  test('a note on the way splits the trip; trailing weather stays out', () {
+    final entries = groupTimeline([
+      _item('departure', position: _whiteHouse),
+      _item('location_change', visitId: null, position: _paris),
+      _item('note', source: 'snippet'),
+      _item('location_change', visitId: null, position: _whiteHouse),
+      _item('location_change', visitId: null, position: _paris),
+      _item('weather', visitId: null, position: const LatLng(0, 0)),
+    ]);
+    expect(_shape(entries), [
+      'departure',
+      'trip(1)',
+      'note',
+      'trip(2)',
+      'weather',
+    ]);
   });
 
   test('weather far from the location update gets its own card', () {

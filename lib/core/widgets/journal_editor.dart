@@ -6,6 +6,27 @@ import 'package:flutter_quill/flutter_quill.dart' as q;
 import 'encrypted_media_image.dart';
 import '../themes/app_tokens.dart';
 
+// The journal editor's box: white (the card colour) with a thin outline.
+const _journalRadius = 22.0;
+
+/// The diary's Title field, styled like the editor box below it.
+InputDecoration journalTitleDecoration(BuildContext context) {
+  final colors = Theme.of(context).colorScheme;
+  OutlineInputBorder outline(Color color, [double width = 1]) =>
+      OutlineInputBorder(
+        borderRadius: BorderRadius.circular(_journalRadius),
+        borderSide: BorderSide(color: color, width: width),
+      );
+  return InputDecoration(
+    hintText: 'Title',
+    fillColor: colors.surfaceContainerLow,
+    border: outline(colors.outlineVariant),
+    enabledBorder: outline(colors.outlineVariant),
+    disabledBorder: outline(colors.outlineVariant),
+    focusedBorder: outline(colors.primary, 2),
+  );
+}
+
 class JournalController extends q.QuillController {
   JournalController()
     : super(
@@ -143,7 +164,7 @@ class _JournalEditorState extends State<JournalEditor> {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(_journalRadius),
         border: Border.all(color: colors.outlineVariant),
       ),
       child: Column(

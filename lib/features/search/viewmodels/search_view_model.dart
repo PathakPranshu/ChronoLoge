@@ -13,7 +13,10 @@ class SearchViewModel extends AsyncNotifier<List<DiaryEntryMap>> {
   int _requestId = 0;
 
   @override
-  Future<List<DiaryEntryMap>> build() async => [];
+  Future<List<DiaryEntryMap>> build() async {
+    ref.watch(accountProvider); // Forget results when the account changes.
+    return [];
+  }
 
   Future<void> search(String text) async {
     final requestId = ++_requestId;

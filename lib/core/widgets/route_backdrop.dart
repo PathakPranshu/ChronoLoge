@@ -34,6 +34,22 @@ class RouteBackdrop extends StatelessWidget {
     ];
   }
 
+  // The same polygon list each frame (one per colour), so panning doesn't
+  // rebuild ~130 polygons and the layer can keep its projected copies.
+  static final _polygons = <Color, Future<List<Polygon<Object>>>>{};
+
+  static Future<List<Polygon<Object>>> _landPolygons(Color color) =>
+      _polygons[color] ??= _land.then(
+        (land) => [
+          for (final rings in land)
+            Polygon(
+              points: rings.first,
+              holePointsList: rings.skip(1).toList(),
+              color: color,
+            ),
+        ],
+      );
+
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -47,17 +63,9 @@ class RouteBackdrop extends StatelessWidget {
           ColoredBox(color: paper),
           if (overview)
             FutureBuilder(
-              future: _land,
+              future: _landPolygons(land),
               builder: (context, snapshot) => PolygonLayer(
-                polygons: [
-                  for (final rings
-                      in snapshot.data ?? const <List<List<LatLng>>>[])
-                    Polygon(
-                      points: rings.first,
-                      holePointsList: rings.skip(1).toList(),
-                      color: land,
-                    ),
-                ],
+                polygons: snapshot.data ?? const <Polygon<Object>>[],
               ),
             ),
           GridPaper(

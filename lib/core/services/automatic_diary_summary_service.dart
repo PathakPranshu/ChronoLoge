@@ -13,13 +13,13 @@ import '../database/settings_database.dart';
 import '../notifications/notification_service.dart';
 import '../utils/display_helpers.dart';
 import 'diagnostic_log_service.dart';
-import 'landmark_recognition_service.dart';
+import 'place_namer.dart';
 
 final automaticDiarySummaryServiceProvider = Provider((ref) {
   return AutomaticDiarySummaryService(
     ref.watch(diaryDatabaseProvider),
     ref.watch(settingsDatabaseProvider),
-    ref.watch(landmarkRecognitionServiceProvider),
+    ref.watch(placeNamerProvider),
   );
 });
 
@@ -36,12 +36,12 @@ class AutomaticDiarySummaryService {
   const AutomaticDiarySummaryService(
     this._diary,
     this._settings,
-    this._landmarks,
+    this._placeNamer,
   );
 
   final DiaryDatabase _diary;
   final SettingsDatabase _settings;
-  final LandmarkRecognitionService _landmarks;
+  final PlaceNamer _placeNamer;
 
   // Returns a draft for the editor to review and save.
   Future<DiarySummaryDraft?> generateDraftForDate(String date) async {
@@ -149,7 +149,7 @@ class AutomaticDiarySummaryService {
     bool manual = false,
   }) async {
     if (!await hasConsent()) return null;
-    await _landmarks.enrichLocationsForDay(date);
+    await _placeNamer.nameUnnamedStops(date);
     final timeline = await _diary.getTimelineItems(date);
     final events = timeline
         .expand(_summaryEvents)

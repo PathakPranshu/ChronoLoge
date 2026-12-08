@@ -4,9 +4,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as path;
-import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
+import '../../../core/database/account_storage.dart';
 import '../../../core/utils/file_helpers.dart';
 
 /// The possible stages of the voice recorder popup.
@@ -22,13 +22,16 @@ enum VoiceMemoStage {
 
 /// Starts, pauses, stops, previews, and saves one recording.
 class VoiceMemoViewModel extends ChangeNotifier {
-  VoiceMemoViewModel({required this.dateKey}) {
+  VoiceMemoViewModel({required this.dateKey, required this.account}) {
     _playerStateSubscription = _player.playerStateStream.listen((_) {
       if (!_closed) notifyListeners();
     });
   }
 
   final String dateKey;
+
+  /// Recordings are saved in this account's own folder.
+  final AccountStorage account;
   final AudioRecorder _recorder = AudioRecorder();
   final AudioPlayer _player = AudioPlayer();
   final Stopwatch _stopwatch = Stopwatch();
@@ -65,10 +68,8 @@ class VoiceMemoViewModel extends ChangeNotifier {
       }
       if (_closed) return;
 
-      final documentsDirectory = await getApplicationDocumentsDirectory();
-      final memoDirectory = Directory(
-        path.join(documentsDirectory.path, 'diary_voice_memos', dateKey),
-      );
+      final memos = await account.folder('diary_voice_memos');
+      final memoDirectory = Directory(path.join(memos.path, dateKey));
       await memoDirectory.create(recursive: true);
       if (_closed) return;
       _draftPath = path.join(

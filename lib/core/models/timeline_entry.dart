@@ -71,6 +71,60 @@ final class StayEntry extends TimelineEntry {
           .firstWhere((label) => label.isNotEmpty, orElse: () => '');
 }
 
+/// The way from one place to the next: the location updates recorded while
+/// moving, shown as one card with the route. [from] (the departure) and [to]
+/// (the arrival) keep their own cards and only add the route's two ends.
+final class TripEntry extends TimelineEntry {
+  const TripEntry({required this.items, this.from, this.to});
+
+  @override
+  final List<TimelineItem> items;
+  final TimelineItem? from;
+  final TimelineItem? to;
+
+  @override
+  Neighbourhood? get neighbourhood => null;
+
+  /// The places passed on the way, in order.
+  List<TimelineItem> get points => [
+    for (final item in items)
+      if (item.eventType == 'location_change' && item.position != null) item,
+  ];
+
+  /// The places the card lists: one every 5 minutes or so, so a long drive
+  /// isn't a long list. The map's line still follows every point.
+  List<TimelineItem> get listed {
+    final shown = <TimelineItem>[];
+    for (final point in points) {
+      if (shown.isEmpty ||
+          point.hasUserAdditions ||
+          point.occurredAt.difference(shown.last.occurredAt) >=
+              const Duration(minutes: 5)) {
+        shown.add(point);
+      }
+    }
+    return shown;
+  }
+
+  List<LatLng> get route => [
+    ?from?.position,
+    for (final point in points) point.position!,
+    ?to?.position,
+  ];
+
+  double get metres {
+    var total = 0.0;
+    for (var i = 1; i < route.length; i++) {
+      total += const DistanceHaversine().as(
+        LengthUnit.Meter,
+        route[i - 1],
+        route[i],
+      );
+    }
+    return total;
+  }
+}
+
 // Automatic updates that only say "still here": the day starting, weather
 // changing and hourly check-ins.
 const _stayUpdateEvents = {'day_baseline', 'weather', 'hourly_checkin'};
@@ -90,8 +144,12 @@ const _samePlaceMetres = 250.0;
 /// headed by the place event they follow when there is one. A location update
 /// followed by an arrival or first visit at the same spot becomes one card,
 /// headed by the arrival. Updates the user added notes or media to stay
-/// inside. Everything else keeps its own card.
-List<TimelineEntry> groupTimeline(List<TimelineItem> items) {
+/// inside. Location updates on the way between two places become one
+/// [TripEntry]. Everything else keeps its own card.
+List<TimelineEntry> groupTimeline(List<TimelineItem> items) =>
+    _joinTrips(_groupStays(items));
+
+List<TimelineEntry> _groupStays(List<TimelineItem> items) {
   final entries = <TimelineEntry>[];
   TimelineItem? head;
   var merged = <TimelineItem>[];
@@ -149,6 +207,70 @@ List<TimelineEntry> groupTimeline(List<TimelineItem> items) {
   return entries;
 }
 
+/// Puts the location updates after a departure (or two or more in a row) into
+/// one [TripEntry]. Weather and check-ins between them join it too.
+List<TimelineEntry> _joinTrips(List<TimelineEntry> entries) {
+  final joined = <TimelineEntry>[];
+  var trip = <TimelineEntry>[];
+  var after = <TimelineEntry>[]; // stay updates since the last move
+
+  void flush(TimelineEntry? next) {
+    final from = switch (joined.lastOrNull) {
+      SingleEntry(:final item) when item.eventType == 'departure' => item,
+      _ => null,
+    };
+    if (trip.where(_isMove).length >= (from == null ? 2 : 1)) {
+      joined.add(
+        TripEntry(
+          items: [for (final entry in trip) ...entry.items],
+          from: from,
+          to: _arrival(next),
+        ),
+      );
+    } else {
+      joined.addAll(trip);
+    }
+    joined.addAll(after);
+    trip = [];
+    after = [];
+  }
+
+  for (final entry in entries) {
+    if (_isMove(entry)) {
+      trip
+        ..addAll(after)
+        ..add(entry);
+      after = [];
+    } else if (trip.isNotEmpty && _isStayOnly(entry)) {
+      after.add(entry);
+    } else {
+      flush(entry);
+      joined.add(entry);
+    }
+  }
+  flush(null);
+  return joined;
+}
+
+bool _isMove(TimelineEntry entry) => switch (entry) {
+  SingleEntry(:final item) || StayEntry(head: final item?, merged: []) =>
+    item.isAutomatic && item.eventType == 'location_change',
+  _ => false,
+};
+
+bool _isStayOnly(TimelineEntry entry) => switch (entry) {
+  SingleEntry(:final item) => _isStayUpdate(item),
+  StayEntry(head: null) => true,
+  _ => false,
+};
+
+TimelineItem? _arrival(TimelineEntry? entry) => switch (entry) {
+  SingleEntry(:final item) || StayEntry(head: final item?)
+      when _confirmedStayEvents.contains(item.eventType) =>
+    item,
+  _ => null,
+};
+
 bool _isStayUpdate(TimelineItem item) =>
     item.isAutomatic && _stayUpdateEvents.contains(item.eventType);
 
@@ -159,7 +281,8 @@ bool _samePlace(TimelineItem anchor, TimelineItem item) {
   final from = anchor.position;
   final to = item.position;
   if (from != null && to != null) {
-    return const Distance().as(LengthUnit.Meter, from, to) <= _samePlaceMetres;
+    return const DistanceHaversine().as(LengthUnit.Meter, from, to) <=
+        _samePlaceMetres;
   }
   final label = _placeLabel(anchor);
   return label.isNotEmpty && label == _placeLabel(item);

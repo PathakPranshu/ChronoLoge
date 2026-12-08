@@ -21,7 +21,7 @@ TimelineItem _moment(
 });
 
 void main() {
-  test('route preserves return visits and personal stops without repeating hourly check-ins', () {
+  test('route keeps stops and personal moments, not check-ins or places on the way', () {
     final items = [
       _moment(1, 'day_baseline'),
       _moment(2, 'hourly_checkin'),
@@ -31,7 +31,7 @@ void main() {
       _moment(6, '', source: 'snippet'),
       _moment(7, 'new_place', lat: null),
     ];
-    expect(routeEvents(items).map((item) => item.id), [1, 3, 4, 5, 6]);
+    expect(routeEvents(items).map((item) => item.id), [1, 3, 5, 6]);
     expect(eventAppearance(items[3]).label, 'Location update');
     expect(eventAppearance(items[4]).label, 'Arrived');
   });
@@ -74,7 +74,6 @@ void main() {
             body: JournalEventCard(
               item: _moment(1, 'location_change'),
               use24Hour: false,
-              showPhoto: false,
               isLast: true,
               onEdit: () => edits++,
               onDelete: () => deletes++,

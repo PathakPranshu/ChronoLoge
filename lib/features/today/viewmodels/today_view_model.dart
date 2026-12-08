@@ -12,7 +12,7 @@ import '../../../core/database/diary_database.dart';
 import '../../../core/database/settings_database.dart';
 import '../../../core/database/tracking_database.dart';
 import '../../../core/models/timeline_item.dart';
-import '../../../core/services/landmark_recognition_service.dart';
+import '../../../core/services/place_namer.dart';
 import '../../../core/services/media_encryption_provider.dart';
 import '../../../core/services/media_encryption_service.dart';
 import '../../../core/services/weather_location_service.dart';
@@ -139,7 +139,37 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       DiarySettingsKeys.mode,
     );
     unawaited(_loadWeatherAfterBuild(dateKey, temperatureUnit));
+    ref.onDispose(() => _trackingRefresh?.cancel());
     return todayState.copyWith(isAutomaticMode: storedMode != 'manual');
+  }
+
+  Timer? _trackingRefresh;
+  DateTime? _weatherLoadedAt;
+
+  /// The tracker recorded something new. Rebuilding the whole page (a GPS
+  /// fix, a weather request, every query) for each point made the app
+  /// stutter, so this waits a moment (a departure and the next place usually
+  /// arrive together), reloads only the day's entries, and refreshes the
+  /// weather banner only when it is a few minutes old.
+  void refreshAfterTracking() {
+    _trackingRefresh?.cancel();
+    _trackingRefresh = Timer(const Duration(seconds: 1), () async {
+      if (!ref.mounted) return;
+      final current = state.value;
+      final today = formatDateKey(DateTime.now());
+      if (current == null || current.dateKey != today) {
+        ref.invalidateSelf(); // Not loaded yet, or a new day began.
+        return;
+      }
+      await _reloadEntry(today);
+      final weatherAge = DateTime.now().difference(
+        _weatherLoadedAt ?? DateTime(0),
+      );
+      if (ref.mounted && weatherAge > const Duration(minutes: 5)) {
+        final unit = ref.read(settingsViewModelProvider).value?.temperatureUnit;
+        await _loadWeatherAfterBuild(today, unit ?? TemperatureUnit.celsius);
+      }
+    });
   }
 
   Future<void> saveManualContent({
@@ -253,6 +283,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
 
   Future<void> updateSnippet({
     required TimelineItem original,
+    required DateTime occurredAt,
     required String text,
     required String mood,
     required List<String> retainedImageLocations,
@@ -280,6 +311,8 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
         ...retainedVoiceMemoLocations,
         ...newVoiceMemoLocations,
       ];
+      // A note moved to another time takes the place and weather from then.
+      final moved = !original.isAutomatic && occurredAt != original.occurredAt;
       await _database.updateTimelineItem(
         original.id,
         date: original.dateKey,
@@ -287,6 +320,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
         isAutomatic: original.isAutomatic,
         mood: mood,
         media: _mediaInputs(finalImages, finalVoiceMemos),
+        movedTo: moved ? occurredAt : null,
       );
       savedToDatabase = true;
 
@@ -401,9 +435,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
 
   Future<void> refreshNeighbourhoods() async {
     final date = state.requireValue.dateKey;
-    await ref
-        .read(landmarkRecognitionServiceProvider)
-        .enrichLocationsForDay(date);
+    await ref.read(placeNamerProvider).nameUnnamedStops(date);
     if (ref.mounted && state.value?.dateKey == date) await _reloadEntry(date);
   }
 
@@ -417,8 +449,10 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
   }
 
   Future<void> _reloadEntry(String dateKey) async {
-    final current = state.requireValue;
     final refreshed = await _loadToday(dateKey, DateTime.now());
+    // Read after loading, so edits made meanwhile (like saving) are kept.
+    final current = state.value;
+    if (!ref.mounted || current == null) return;
     state = AsyncData(
       refreshed.copyWith(
         locationLabel: current.locationLabel,
@@ -518,6 +552,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     TemperatureUnit temperatureUnit,
   ) async {
     await Future<void>.delayed(Duration.zero);
+    _weatherLoadedAt = DateTime.now();
     final weatherLocation = await _weatherLocationService.loadCurrent(
       useFahrenheit: temperatureUnit == TemperatureUnit.fahrenheit,
     );
@@ -633,17 +668,10 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     if (latitude == null || longitude == null || weather == null) return null;
 
     return _trackingDatabase.addWeatherSnapshot(
-      observedAt: weather.observedAt,
-      retrievedAt: DateTime.now(),
+      weather,
       latitude: latitude,
       longitude: longitude,
-      temperatureCelsius: weather.temperature,
-      apparentTemperatureCelsius: weather.apparentTemperature,
-      precipitationMm: weather.precipitation,
-      cloudCoverPercent: weather.cloudCover,
-      windSpeedKph: weather.windSpeed,
-      weatherCode: weather.weatherCode,
-      weatherLabel: _usableContextLabel(weatherLabel),
+      label: _usableContextLabel(weatherLabel),
     );
   }
 

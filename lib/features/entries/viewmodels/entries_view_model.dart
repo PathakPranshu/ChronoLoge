@@ -37,6 +37,7 @@ class EntriesViewModel extends AsyncNotifier<EntriesState> {
 
   @override
   Future<EntriesState> build() {
+    ref.watch(accountProvider); // Reload when a different account signs in.
     final now = DateTime.now();
     return _load(DateTime(now.year, now.month));
   }

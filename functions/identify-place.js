@@ -71,11 +71,13 @@ function matchNamedPlace(fix, places) {
   }
   if (!chosen) return null;
 
-  const typeLabel = chosen.place.primaryTypeDisplayName?.text;
+  const text = (value, length) => typeof value === "string" ? value.trim().slice(0, length) : null;
   return {
     name: displayName(chosen.place),
-    primaryType: typeof chosen.place.primaryType === "string" ? chosen.place.primaryType : null,
-    typeLabel: typeof typeLabel === "string" ? typeLabel.trim().slice(0, 60) : null,
+    primaryType: text(chosen.place.primaryType, 60),
+    typeLabel: text(chosen.place.primaryTypeDisplayName?.text, 60),
+    // Google's own one-line description; only well-known places have one.
+    summary: text(chosen.place.editorialSummary?.text, 300),
     large: largePlaceTypes.has(chosen.place.primaryType),
   };
 }
@@ -88,7 +90,7 @@ async function identifyPlace({ fix, key, request = fetch }) {
       "X-Goog-Api-Key": key,
       "X-Goog-FieldMask":
         "places.displayName,places.location,places.primaryType," +
-        "places.primaryTypeDisplayName,places.userRatingCount",
+        "places.primaryTypeDisplayName,places.userRatingCount,places.editorialSummary",
     },
     body: JSON.stringify(namingSearchBody(fix)),
     cache: "no-store",

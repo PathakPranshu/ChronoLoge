@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/database/database_providers.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
 
@@ -33,6 +34,7 @@ class NotificationViewModel extends AsyncNotifier<NotificationState> {
 
   @override
   Future<NotificationState> build() async {
+    ref.watch(accountProvider); // Reschedule for the new account's settings.
     try {
       await _service.initialize();
       final settings = await ref.read(settingsViewModelProvider.future);

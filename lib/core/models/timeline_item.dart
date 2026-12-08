@@ -81,11 +81,7 @@ class TimelineItem {
     return LatLng(lat.toDouble(), lon.toDouble());
   }
 
-  bool get showsPlacePhoto =>
-      canLoadPlacePhoto &&
-      imageLocations.isEmpty &&
-      (neighbourhood?.photo == null ||
-          neighbourhood?.level != NeighbourhoodLevel.landmark);
+  bool get showsPlacePhoto => canLoadPlacePhoto && imageLocations.isEmpty;
 
   factory TimelineItem.fromRow(
     Map<String, Object?> row, {
@@ -118,8 +114,10 @@ class TimelineItem {
       source: row['source'] as String? ?? 'snippet',
       locationLabel: row['location_label'] as String? ?? '',
       weatherLabel: row['weather_label'] as String? ?? '',
+      // Updates inside a saved place are "at" it, not merely near it.
       isNearby:
-          row['event_type'] == DiaryTimelineItemsTable.locationChangeEvent,
+          row['event_type'] == DiaryTimelineItemsTable.locationChangeEvent &&
+          row['at_saved_place'] != true,
       transport: TripTransport.fromStorage(row['transport_mode'] as String?),
       neighbourhood: row['neighbourhood'] as Neighbourhood?,
       canLoadPlacePhoto: row['can_load_place_photo'] == true,

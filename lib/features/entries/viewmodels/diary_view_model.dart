@@ -2,7 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/database_providers.dart';
 import '../../../core/models/timeline_item.dart';
-import '../../../core/services/landmark_recognition_service.dart';
+import '../../../core/services/place_namer.dart';
 import '../../../core/services/media_encryption_provider.dart';
 import '../../search/viewmodels/search_view_model.dart';
 import 'entries_view_model.dart';
@@ -38,9 +38,7 @@ class DiaryViewModel extends AsyncNotifier<DiaryViewState> {
   }
 
   Future<void> refresh() async {
-    await ref
-        .read(landmarkRecognitionServiceProvider)
-        .enrichLocationsForDay(dateKey);
+    await ref.read(placeNamerProvider).nameUnnamedStops(dateKey);
     if (!ref.mounted) return;
     ref.invalidateSelf();
     await future;

@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:flutter/widgets.dart';
 import 'package:workmanager/workmanager.dart';
 
+import '../database/account_storage.dart';
 import '../database/app_database.dart';
 import '../database/diary_database.dart';
 import '../database/settings_database.dart';
@@ -11,7 +12,7 @@ import '../database/tracking_database.dart';
 import 'automatic_diary_summary_service.dart';
 import 'background_location_service.dart';
 import 'diagnostic_log_service.dart';
-import 'landmark_recognition_service.dart';
+import 'place_namer.dart';
 
 const hourlyTimelineTask = 'com.example.chronologe.hourlyTimeline';
 
@@ -33,8 +34,18 @@ void backgroundTaskDispatcher() {
       return true;
     }
 
-    // The worker owns this connection and can close it without stopping the UI.
-    final appDatabase = AppDatabase(singleInstance: false);
+    // Only the diary of the account that last used the app; none when signed
+    // out. The worker owns this connection and can close it without stopping
+    // the UI.
+    final userId = await AccountStorage.activeUserId();
+    if (userId == null) {
+      await DiagnosticLogService.record('worker', 'Skipped: nobody signed in');
+      return true;
+    }
+    final appDatabase = AppDatabase(
+      AccountStorage(userId),
+      singleInstance: false,
+    );
     try {
       final diary = DiaryDatabase(appDatabase);
       final settings = SettingsDatabase(appDatabase);
@@ -45,7 +56,7 @@ void backgroundTaskDispatcher() {
         AutomaticDiarySummaryService(
           diary,
           settings,
-          LandmarkRecognitionService(tracking, settings),
+          PlaceNamer(tracking, settings),
         ).generatePendingDay(),
       ).wait;
       await DiagnosticLogService.record(

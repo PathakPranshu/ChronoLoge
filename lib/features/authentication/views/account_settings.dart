@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/themes/app_tokens.dart';
 import '../../../core/widgets/app_layout.dart';
+import '../../../core/database/database_providers.dart';
 import '../../settings/viewmodels/cloud_backup_view_model.dart';
 import '../viewmodels/authentication_view_model.dart';
 
@@ -288,7 +289,8 @@ class _AccountSettingsState extends ConsumerState<AccountSettings> {
           error: _failed == _AccountTask.signOut ? _error : null,
           children: [
             Text(
-              'Sign out of ChronoLoge on this phone. Your diary stays here.',
+              'Sign out of ChronoLoge on this phone. Your diary stays here, '
+              'locked to your account: nobody else signing in can see it.',
               style: theme.textTheme.bodyMedium,
             ),
             _ActionButton(
@@ -312,9 +314,9 @@ class _AccountSettingsState extends ConsumerState<AccountSettings> {
           error: _failed == _AccountTask.delete ? _error : null,
           children: [
             Text(
-              'Permanently deletes your ChronoLoge account and its cloud '
-              'backups. This can’t be undone. The diary saved on this phone '
-              'stays until you remove the app.',
+              'Permanently deletes your ChronoLoge account, its cloud backups '
+              'and the diary, photos and voice memos saved on this phone. '
+              'This can’t be undone.',
               style: theme.textTheme.bodyMedium,
             ),
             if (_hasPassword)
@@ -345,11 +347,20 @@ class _AccountSettingsState extends ConsumerState<AccountSettings> {
                   ? null
                   : () {
                       final backups = ref.read(cloudBackupServiceProvider);
+                      final diary = ref.read(appDatabaseProvider);
+                      final entries = ref.read(diaryDatabaseProvider);
                       _run(
                         _AccountTask.delete,
                         (accounts) => accounts.deleteAccount(
                           password: _hasPassword ? _deletePassword.text : null,
                           deleteCloudBackups: backups.deleteAllBackups,
+                          // Lists the diary's media, closes it, then removes
+                          // the diary, its keys and every file of the account.
+                          eraseThisPhone: () async {
+                            final media = await entries.getAllMediaLocations();
+                            await diary.close();
+                            await diary.account.erase(files: media);
+                          },
                         ),
                         doneMessage: 'Your account was deleted.',
                         onDone: _leaveAccountPage,

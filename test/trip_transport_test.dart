@@ -34,6 +34,104 @@ void main() {
     expect(TripTransport.fromStorage(null), isNull);
   });
 
+  test('average speed decides when readings are rough but regular', () {
+    expect(
+      classifyTripTransport(_route([1.3, 1.3, 1.3], accuracy: 80)),
+      TripTransport.walking,
+    );
+    expect(
+      classifyTripTransport(_route([18, 18, 18], accuracy: 80)),
+      TripTransport.driving,
+    );
+    // Cycling pace looks like slow traffic, so it stays Moved.
+    expect(
+      classifyTripTransport(_route([5, 5, 5], accuracy: 80)),
+      TripTransport.moved,
+    );
+  });
+
+  test('an airport, no data and a far jump is a flight', () {
+    const hours5 = Duration(hours: 5);
+    expect(
+      classifyLongTrip(metres: 1700000, time: hours5, stops: ['airport', null]),
+      TripTransport.flight,
+    );
+    expect(
+      classifyLongTrip(metres: 1700000, time: hours5, stops: [null, 'airport']),
+      TripTransport.flight,
+    );
+    // Too fast for the ground, even when the check couldn't run.
+    expect(
+      classifyLongTrip(
+        metres: 1700000,
+        time: const Duration(hours: 3),
+        stops: [],
+      ),
+      TripTransport.flight,
+    );
+    // A long drive is not a flight.
+    expect(
+      classifyLongTrip(metres: 300000, time: hours5, stops: [null, null]),
+      isNull,
+    );
+  });
+
+  test('a station, then more stations on the way, is a train', () {
+    const time = Duration(hours: 2);
+    expect(
+      classifyLongTrip(
+        metres: 90000,
+        time: time,
+        stops: ['station', 'station', 'station', null],
+      ),
+      TripTransport.train,
+    );
+    expect(
+      classifyLongTrip(
+        metres: 90000,
+        time: time,
+        stops: ['station', null, 'station', 'station'],
+      ),
+      TripTransport.train,
+    );
+    // Only one station on the way: not enough to tell.
+    expect(
+      classifyLongTrip(
+        metres: 90000,
+        time: time,
+        stops: ['station', 'station', null, null],
+      ),
+      isNull,
+    );
+    // Stations on the way but neither end at one: probably a road by a track.
+    expect(
+      classifyLongTrip(
+        metres: 90000,
+        time: time,
+        stops: [null, 'station', 'station', 'station', null],
+      ),
+      isNull,
+    );
+  });
+
+  test('pauses are the slowest readings, 2 km apart', () {
+    final samples = _route([20, 0, 20, 20, 0, 20, 20, 20]);
+    final start = (latitude: 0.0, longitude: 0.0);
+    final pauses = tripPauses(samples, [start]);
+    // The two stops (at 2.4 km and 7.2 km) come first.
+    expect(pauses[0].latitude, closeTo(2400 / 111195, 1e-9));
+    expect(pauses[1].latitude, closeTo(7200 / 111195, 1e-9));
+    expect(pauses.length, lessThanOrEqualTo(4));
+    for (final (i, pause) in pauses.indexed) {
+      for (final other in [start, ...pauses.skip(i + 1)]) {
+        expect(
+          (pause.latitude - other.latitude).abs() * 111195,
+          greaterThanOrEqualTo(2000),
+        );
+      }
+    }
+  });
+
   test('a sustained motion label can classify a slow vehicle trip', () {
     final start = DateTime.utc(2026, 12, 1, 9);
     expect(

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:geolocator/geolocator.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
@@ -18,29 +20,20 @@ typedef PlacePhotoLocation = ({
 
 typedef DiaryEntryMap = Map<String, Object?>;
 
-typedef LatestWeatherBubble = ({
-  int id,
-  int? visitId,
-  double? latitude,
-  double? longitude,
-  double? temperatureCelsius,
-  int? weatherCode,
-});
-
 class TimelineLocation {
   const TimelineLocation({
     required this.recordedAt,
     required this.latitude,
     required this.longitude,
     this.label = '',
-    this.pendingNeighbourhoodSnapshotId,
+    this.snapshotId,
   });
 
   final DateTime recordedAt;
   final double latitude;
   final double longitude;
   final String label;
-  final int? pendingNeighbourhoodSnapshotId;
+  final int? snapshotId;
 
   bool isNewerMoveFrom(TimelineLocation previous, double minimumMetres) =>
       recordedAt.isAfter(previous.recordedAt) &&
@@ -64,19 +57,8 @@ class DiaryMediaInput {
 ///
 /// Views never run SQL directly. They call a view model, which calls this class.
 class DiaryDatabase {
-  // Older snapshots can use the exact stationary sample that produced them.
   static const _placePhotoAccuracy =
-      '''
-    COALESCE(location.${LocationSnapshotsTable.accuracyMetres}, (
-      SELECT MIN(sample.${LocationSamplesTable.accuracyMetres})
-      FROM ${LocationSamplesTable.name} sample
-      WHERE sample.${LocationSamplesTable.recordedAt} = location.${LocationSnapshotsTable.recordedAt}
-        AND sample.${LocationSamplesTable.latitude} = location.${LocationSnapshotsTable.latitude}
-        AND sample.${LocationSamplesTable.longitude} = location.${LocationSnapshotsTable.longitude}
-        AND sample.${LocationSamplesTable.activity} = 'stationary'
-        AND sample.${LocationSamplesTable.accuracyMetres} > 0
-    ))
-  ''';
+      'location.${LocationSnapshotsTable.accuracyMetres}';
 
   static const _placePhotoStop =
       '''
@@ -304,55 +286,14 @@ class DiaryDatabase {
     });
   }
 
-  // Returns the day's newest timeline item only when it is an automatic
-  // weather update, so a repeated reading at the same place can be skipped.
-  Future<LatestWeatherBubble?> latestWeatherBubble(String date) async {
-    final database = await _appDatabase.database;
-    final rows = await database.rawQuery(
-      '''
-      SELECT timeline.${DiaryTimelineItemsTable.id},
-        timeline.${DiaryTimelineItemsTable.eventType},
-        timeline.${DiaryTimelineItemsTable.source},
-        timeline.${DiaryTimelineItemsTable.visitId},
-        location.${LocationSnapshotsTable.latitude},
-        location.${LocationSnapshotsTable.longitude},
-        weather.${WeatherSnapshotsTable.temperatureCelsius},
-        weather.${WeatherSnapshotsTable.weatherCode}
-      FROM ${DiaryTimelineItemsTable.name} timeline
-      LEFT JOIN ${LocationSnapshotsTable.name} location
-        ON location.${LocationSnapshotsTable.id} = timeline.${DiaryTimelineItemsTable.locationSnapshotId}
-      LEFT JOIN ${WeatherSnapshotsTable.name} weather
-        ON weather.${WeatherSnapshotsTable.id} = timeline.${DiaryTimelineItemsTable.weatherSnapshotId}
-      WHERE timeline.${DiaryTimelineItemsTable.entryDate} = ?
-      ORDER BY timeline.${DiaryTimelineItemsTable.occurredAt} DESC,
-        timeline.${DiaryTimelineItemsTable.id} DESC
-      LIMIT 1
-      ''',
-      [date],
-    );
-    if (rows.isEmpty) return null;
-    final row = rows.single;
-    if (row[DiaryTimelineItemsTable.source] != 'automatic' ||
-        row[DiaryTimelineItemsTable.eventType] != 'weather') {
-      return null;
-    }
-    return (
-      id: row[DiaryTimelineItemsTable.id]! as int,
-      visitId: row[DiaryTimelineItemsTable.visitId] as int?,
-      latitude: (row[LocationSnapshotsTable.latitude] as num?)?.toDouble(),
-      longitude: (row[LocationSnapshotsTable.longitude] as num?)?.toDouble(),
-      temperatureCelsius:
-          (row[WeatherSnapshotsTable.temperatureCelsius] as num?)?.toDouble(),
-      weatherCode: (row[WeatherSnapshotsTable.weatherCode] as num?)?.round(),
-    );
-  }
-
   // The newest location and weather recorded on [date] at or before [at], so
   // a note added for an earlier time can show where the user was then.
+  // [skipId] leaves out the note being moved.
   Future<({int? locationSnapshotId, int? weatherSnapshotId})> timelineContextAt(
     String date,
-    DateTime at,
-  ) async {
+    DateTime at, {
+    int skipId = 0,
+  }) async {
     final database = await _appDatabase.database;
     Future<int?> latest(String column) async {
       final rows = await database.query(
@@ -360,8 +301,9 @@ class DiaryDatabase {
         columns: [column],
         where:
             '${DiaryTimelineItemsTable.entryDate} = ? AND '
-            '${DiaryTimelineItemsTable.occurredAt} <= ? AND $column IS NOT NULL',
-        whereArgs: [date, at.toUtc().toIso8601String()],
+            '${DiaryTimelineItemsTable.occurredAt} <= ? AND '
+            '${DiaryTimelineItemsTable.id} != ? AND $column IS NOT NULL',
+        whereArgs: [date, at.toUtc().toIso8601String(), skipId],
         orderBy:
             '${DiaryTimelineItemsTable.occurredAt} DESC, '
             '${DiaryTimelineItemsTable.id} DESC',
@@ -404,17 +346,19 @@ class DiaryDatabase {
     TimelineLocation location, {
     required double minimumMetres,
     double? accuracyMetres,
+    int? savedPlaceId,
   }) async {
     final database = await _appDatabase.database;
     return database.transaction((transaction) async {
       final previous = await _latestTimelineLocation(transaction, date);
+      // Still in the same area: wait for a 1 km move, so a drive through
+      // one suburb is one update, not one every 220 m.
       final sameArea =
-          previous != null &&
-          previous.label.toLowerCase() == location.label.toLowerCase();
+          previous?.label.toLowerCase() == location.label.toLowerCase();
       if (previous != null &&
           !location.isNewerMoveFrom(
             previous,
-            sameArea && minimumMetres < 1000 ? 1000 : minimumMetres,
+            sameArea ? math.max(minimumMetres, 1000) : minimumMetres,
           )) {
         return null;
       }
@@ -439,7 +383,10 @@ class DiaryDatabase {
       });
       await _ensureEntry(transaction, date);
       final hasName = namedLocationLabel(location.label).isNotEmpty;
-      final text = hasName
+      // Inside a place the user saved, they're *at* it ("At Home"), not near.
+      final text = savedPlaceId != null
+          ? 'At ${location.label}'
+          : hasName
           ? previous == null
                 ? 'Near ${location.label}'
                 : 'Moved near ${location.label}'
@@ -454,6 +401,7 @@ class DiaryDatabase {
         DiaryTimelineItemsTable.eventType:
             DiaryTimelineItemsTable.locationChangeEvent,
         DiaryTimelineItemsTable.locationSnapshotId: snapshotId,
+        DiaryTimelineItemsTable.placeId: savedPlaceId,
       });
       await _touchEntry(transaction, date);
       return snapshotId;
@@ -471,10 +419,7 @@ class DiaryDatabase {
         location.${LocationSnapshotsTable.longitude},
         location.${LocationSnapshotsTable.locationLabel},
         location.${LocationSnapshotsTable.neighbourhood},
-        CASE WHEN timeline.${DiaryTimelineItemsTable.eventType} = 'location_change'
-          AND location.${LocationSnapshotsTable.neighbourhood} IS NULL
-          THEN location.${LocationSnapshotsTable.id}
-        END AS pending_neighbourhood_id
+        location.${LocationSnapshotsTable.id} AS snapshot_id
       FROM ${DiaryTimelineItemsTable.name} timeline
       JOIN ${LocationSnapshotsTable.name} location
         ON location.${LocationSnapshotsTable.id} = timeline.${DiaryTimelineItemsTable.locationSnapshotId}
@@ -501,7 +446,7 @@ class DiaryDatabase {
           Neighbourhood.decode(row[LocationSnapshotsTable.neighbourhood])
               ?.name ??
           row[LocationSnapshotsTable.locationLabel]! as String,
-      pendingNeighbourhoodSnapshotId: row['pending_neighbourhood_id'] as int?,
+      snapshotId: row['snapshot_id'] as int?,
     );
   }
 
@@ -556,7 +501,8 @@ class DiaryDatabase {
 
   // Replaces the editable content and media for one timeline item. A note's
   // text lives in text_data; on an automatic item the user's words go to
-  // user_note so the automatic text is kept.
+  // user_note so the automatic text is kept. A note given a new time
+  // ([movedTo]) also takes the place and weather recorded at that time.
   Future<void> updateTimelineItem(
     int id, {
     required String date,
@@ -564,7 +510,11 @@ class DiaryDatabase {
     required bool isAutomatic,
     required String mood,
     required List<DiaryMediaInput> media,
+    DateTime? movedTo,
   }) async {
+    final context = movedTo == null
+        ? null
+        : await timelineContextAt(date, movedTo, skipId: id);
     final database = await _appDatabase.database;
     await database.transaction((transaction) async {
       final updated = await transaction.update(
@@ -575,6 +525,15 @@ class DiaryDatabase {
           else
             DiaryTimelineItemsTable.textData: text,
           DiaryTimelineItemsTable.mood: mood,
+          if (context != null) ...{
+            DiaryTimelineItemsTable.occurredAt: movedTo!
+                .toUtc()
+                .toIso8601String(),
+            DiaryTimelineItemsTable.locationSnapshotId:
+                context.locationSnapshotId,
+            DiaryTimelineItemsTable.weatherSnapshotId:
+                context.weatherSnapshotId,
+          },
         },
         where:
             '${DiaryTimelineItemsTable.id} = ? AND '
@@ -638,12 +597,12 @@ class DiaryDatabase {
         COALESCE(location.${LocationSnapshotsTable.longitude}, visit.${VisitsTable.longitude}, place.${PlacesTable.longitude}) AS map_longitude,
         CASE WHEN timeline.${DiaryTimelineItemsTable.source} = 'automatic'
           AND COALESCE(place.${PlacesTable.isUserNamed}, 0) = 0
-          THEN visit.${VisitsTable.landmarkName}
-        END AS landmark_name,
-        CASE WHEN timeline.${DiaryTimelineItemsTable.source} = 'automatic'
-          AND COALESCE(place.${PlacesTable.isUserNamed}, 0) = 0
-          THEN COALESCE(visit.${VisitsTable.neighbourhood}, location.${LocationSnapshotsTable.neighbourhood})
+          THEN COALESCE(place.${PlacesTable.neighbourhood}, location.${LocationSnapshotsTable.neighbourhood})
         END AS neighbourhood,
+        CASE WHEN place.${PlacesTable.isUserNamed} = 1
+          THEN place.${PlacesTable.nameColumn}
+        END AS saved_name,
+        COALESCE(place.${PlacesTable.isUserNamed}, 0) AS at_saved_place,
         CASE WHEN $_placePhotoStop THEN
           location.${LocationSnapshotsTable.googlePlaceId} IS NOT NULL OR
           $_placePhotoAccuracy BETWEEN 0.01 AND 35
@@ -674,8 +633,11 @@ class DiaryDatabase {
         AND entry.${DiaryEntriesTable.deletedAt} IS NULL
         ${itemId == null ? '' : 'AND timeline.${DiaryTimelineItemsTable.id} = ?'}
       ORDER BY timeline.${DiaryTimelineItemsTable.occurredAt} ASC,
+        -- Same time: Day started, left, moved, then arrived.
         CASE timeline.${DiaryTimelineItemsTable.eventType}
-          WHEN 'departure' THEN 0 ELSE 1
+          WHEN 'day_baseline' THEN 0 WHEN 'departure' THEN 1
+          WHEN 'location_change' THEN 2 WHEN 'arrival' THEN 3
+          WHEN 'new_place' THEN 3 ELSE 4
         END,
         timeline.${DiaryTimelineItemsTable.id} ASC
       ''',
@@ -707,9 +669,9 @@ class DiaryDatabase {
     return rows
         .map((row) {
           final id = row[DiaryTimelineItemsTable.id]! as int;
-          final landmark = row['landmark_name'] as String?;
           final neighbourhood = Neighbourhood.decode(row['neighbourhood']);
-          final placeName = landmark ?? neighbourhood?.name;
+          final savedName = row['saved_name'] as String?;
+          final placeName = savedName ?? neighbourhood?.name;
           // Stay updates show it too, so a day spent at a place reached on an
           // earlier day still gets its photo (the timeline shows each photo
           // once per day, on the first bubble that has it).
@@ -728,7 +690,8 @@ class DiaryDatabase {
             'text_data': _visitText(
               row,
               placeName,
-              isLandmark: landmark != null,
+              isLandmark:
+                  savedName != null || neighbourhood?.isLandmark == true,
             ),
             'user_note': row[DiaryTimelineItemsTable.userNote] ?? '',
             'mood': row[DiaryTimelineItemsTable.mood],
@@ -744,6 +707,7 @@ class DiaryDatabase {
             'map_longitude': row['map_longitude'],
             'transport_mode': row['transport_mode'],
             'event_type': row[DiaryTimelineItemsTable.eventType],
+            'at_saved_place': row['at_saved_place'] == 1,
             'location_snapshot_id':
                 row[DiaryTimelineItemsTable.locationSnapshotId],
             'place_id': row[DiaryTimelineItemsTable.placeId],
@@ -809,28 +773,26 @@ class DiaryDatabase {
     );
   }
 
-  // Rewords the original automatic sentence while preserving a user's edits.
+  // Once a stop has a name, its automatic sentence uses it. A landmark or a
+  // saved place is "at"; an area is only "near".
   String _visitText(
     DiaryEntryMap row,
-    String? placeName, {
+    String? name, {
     required bool isLandmark,
   }) {
     final text = row[DiaryTimelineItemsTable.textData]! as String;
-    if (placeName == null) return text;
-    final previous = row['location_label']! as String;
+    if (name == null) return text;
+    final moved = text.startsWith('Moved') || text == 'Location changed';
     return switch (row[DiaryTimelineItemsTable.eventType]) {
-      DiaryTimelineItemsTable.locationChangeEvent
-          when text == 'Location changed' || text == 'Moved near $previous' =>
-        'Moved near $placeName',
-      DiaryTimelineItemsTable.locationChangeEvent
-          when text == 'Location recorded' || text == 'Near $previous' =>
-        'Near $placeName',
-      'new_place' when text == 'Visited a new place near $previous' =>
-        isLandmark ? 'Visited $placeName' : 'Stopped near $placeName',
-      'arrival' when text == 'Arrived at $previous' =>
-        isLandmark ? 'Arrived at $placeName' : 'Stopped near $placeName',
-      'departure' when text == 'Left $previous' =>
-        isLandmark ? 'Left $placeName' : 'Left the area near $placeName',
+      DiaryTimelineItemsTable.locationChangeEvent =>
+        row['at_saved_place'] == 1
+            ? 'At $name'
+            : moved
+            ? 'Moved near $name'
+            : 'Near $name',
+      'new_place' => isLandmark ? 'Visited $name' : 'Stopped near $name',
+      'arrival' => isLandmark ? 'Arrived at $name' : 'Stopped near $name',
+      'departure' => isLandmark ? 'Left $name' : 'Left the area near $name',
       _ => text,
     };
   }
@@ -1017,8 +979,6 @@ class DiaryDatabase {
               ON location.id = timeline.${DiaryTimelineItemsTable.locationSnapshotId}
             LEFT JOIN ${PlacesTable.name} place
               ON place.id = timeline.${DiaryTimelineItemsTable.placeId}
-            LEFT JOIN ${VisitsTable.name} visit
-              ON visit.id = timeline.${DiaryTimelineItemsTable.visitId}
             WHERE timeline.${DiaryTimelineItemsTable.entryDate} =
                   ${DiaryEntriesTable.name}.${DiaryEntriesTable.date}
               AND (
@@ -1034,10 +994,9 @@ class DiaryDatabase {
                 ) > 0 OR
                 INSTR(LOWER(location.${LocationSnapshotsTable.locationLabel}), LOWER(?)) > 0 OR
                 INSTR(LOWER(place.${PlacesTable.nameColumn}), LOWER(?)) > 0 OR
-                INSTR(LOWER(visit.${VisitsTable.landmarkName}), LOWER(?)) > 0 OR
                 INSTR(LOWER(COALESCE(
-                  CASE WHEN json_valid(visit.${VisitsTable.neighbourhood})
-                    THEN json_extract(visit.${VisitsTable.neighbourhood}, '\$.name') END,
+                  CASE WHEN json_valid(place.${PlacesTable.neighbourhood})
+                    THEN json_extract(place.${PlacesTable.neighbourhood}, '\$.name') END,
                   CASE WHEN json_valid(location.${LocationSnapshotsTable.neighbourhood})
                     THEN json_extract(location.${LocationSnapshotsTable.neighbourhood}, '\$.name') END
                 )), LOWER(?)) > 0
@@ -1045,7 +1004,7 @@ class DiaryDatabase {
           )
         )
       ''',
-      whereArgs: List.filled(11, searchText),
+      whereArgs: List.filled(10, searchText),
       orderBy: '${DiaryEntriesTable.date} DESC',
     );
     return _attachMedia(database, rows);

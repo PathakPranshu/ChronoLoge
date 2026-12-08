@@ -3,8 +3,9 @@ import 'dart:math';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+/// Keeps one account's diary encryption key in secure storage.
 class DatabaseKeyProvider {
-  DatabaseKeyProvider({FlutterSecureStorage? storage})
+  DatabaseKeyProvider(this._storageKey, {FlutterSecureStorage? storage})
     : _storage =
           storage ??
           const FlutterSecureStorage(
@@ -13,9 +14,10 @@ class DatabaseKeyProvider {
             ),
           );
 
-  static const _storageKey = 'chronologe_database_key_v1';
   static const _keyLengthBytes = 32;
 
+  /// Where the key is stored, e.g. `AccountStorage.databaseKeyName`.
+  final String _storageKey;
   final FlutterSecureStorage _storage;
 
   // Returns the stored SQLCipher key or securely creates one for a new database.

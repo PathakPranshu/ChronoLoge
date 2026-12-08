@@ -14,7 +14,7 @@ final trashViewModelProvider =
 
 /// Runs the 30-day cleanup even when the Trash page is never opened.
 final trashMaintenanceProvider = FutureProvider<void>((ref) async {
-  final files = await ref.read(diaryDatabaseProvider).deleteExpiredTrash();
+  final files = await ref.watch(diaryDatabaseProvider).deleteExpiredTrash();
   await deleteFilesIfPresent(files);
   if (files.isNotEmpty) {
     await DiagnosticLogService.record(
@@ -28,7 +28,7 @@ final trashMaintenanceProvider = FutureProvider<void>((ref) async {
 class TrashViewModel extends AsyncNotifier<List<DiaryEntryMap>> {
   @override
   Future<List<DiaryEntryMap>> build() async {
-    final database = ref.read(diaryDatabaseProvider);
+    final database = ref.watch(diaryDatabaseProvider);
     final expiredFiles = await database.deleteExpiredTrash();
     await deleteFilesIfPresent(expiredFiles);
     return database.getTrashedEntriesNewestFirst();

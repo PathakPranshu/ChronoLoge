@@ -39,7 +39,7 @@ class BackgroundTrackingController
       });
     };
     service.onTimelineChanged = () {
-      ref.invalidate(todayViewModelProvider);
+      ref.read(todayViewModelProvider.notifier).refreshAfterTracking();
     };
     ref.onDispose(() {
       service.onStatusChanged = null;

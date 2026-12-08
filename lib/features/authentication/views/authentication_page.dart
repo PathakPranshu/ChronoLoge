@@ -2,10 +2,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/widgets/journal_cover.dart';
 import '../models/auth_mode.dart';
 import '../viewmodels/authentication_view_model.dart';
 import 'account_settings.dart';
+import 'forgot_password_page.dart';
 import '../../../core/themes/app_tokens.dart';
 
 /// Collects the user's sign-in or registration details.
@@ -68,13 +68,41 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
         AppSpacing.xxxl,
       ),
       children: [
-        JournalCover(
-          caption: 'ChronoLoge',
-          title: isSignIn ? 'Welcome back' : 'Create your account',
+        Center(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadius.xl),
+            child: Image.asset(
+              'assets/branding/chronologe_logo.png',
+              width: 96,
+              height: 96,
+              semanticLabel: 'ChronoLoge logo',
+            ),
+          ),
         ),
-        const SizedBox(height: AppSpacing.xl),
+        const SizedBox(height: AppSpacing.lg),
+        Text(
+          'ChronoLoge',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.headlineMedium,
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Text(
+          isSignIn ? 'Welcome back' : 'Create your account',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.xxl),
         SegmentedButton<AuthMode>(
           showSelectedIcon: false,
+          style: ButtonStyle(
+            shape: WidgetStatePropertyAll(
+              RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppRadius.sm),
+              ),
+            ),
+          ),
           segments: const [
             ButtonSegment(value: AuthMode.signIn, label: Text('Sign in')),
             ButtonSegment(value: AuthMode.register, label: Text('Register')),
@@ -168,6 +196,22 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
                     onFieldSubmitted: isSignIn ? (_) => _submit() : null,
                     validator: _validatePassword,
                   ),
+                  if (isSignIn)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: authState.isLoading
+                            ? null
+                            : () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => ForgotPasswordPage(
+                                    initialEmail: _emailController.text,
+                                  ),
+                                ),
+                              ),
+                        child: const Text('Forgot password?'),
+                      ),
+                    ),
                   if (!isSignIn) ...[
                     const SizedBox(height: AppSpacing.lg),
                     TextFormField(

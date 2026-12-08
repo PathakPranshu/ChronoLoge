@@ -10,9 +10,6 @@ import '../../../core/constants/media_constants.dart';
 import '../../../core/models/timeline_entry.dart';
 import '../../../core/models/timeline_item.dart';
 import '../../../core/services/background_location_service.dart';
-import '../../../core/services/neighbourhood.dart';
-import '../../../core/services/photo_cache.dart';
-import '../../../core/services/wikimedia_neighbourhood_lookup.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/utils/file_helpers.dart';
 import '../../../core/widgets/encrypted_media_image.dart';
@@ -25,6 +22,7 @@ import '../../../core/widgets/journal_event_card.dart';
 import '../../../core/widgets/place_photo_button.dart';
 import '../../../core/widgets/voice_memo_player.dart';
 import '../../entries/viewmodels/diary_view_model.dart';
+import '../../tracking/views/trip_report_page.dart';
 import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
 import '../../tracking/viewmodels/background_tracking_controller.dart';
@@ -48,7 +46,9 @@ class _TodayPageState extends ConsumerState<TodayPage> {
   final _textController = JournalController();
   Timer? _autoSaveTimer;
   String? _loadedDate;
-  ({String date, String title, String text, String rich})? _draft;
+  // The day with edits not saved yet. The document is only serialized when
+  // saving, not on every keystroke.
+  String? _draftDate;
   (String, String, String?)? _loadedContent;
   StreamSubscription<dynamic>? _documentChanges;
   late TodayViewModel _model;
@@ -58,7 +58,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
   void dispose() {
     _documentChanges?.cancel();
     _autoSaveTimer?.cancel();
-    final draft = _draft;
+    final draft = _takeDraft();
     if (draft != null) {
       unawaited(
         _model.saveManualContent(
@@ -97,7 +97,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
             final saved = (today.title, today.text, today.richText);
             if (_loadedDate != today.dateKey ||
                 (_loadedContent != saved &&
-                    _draft == null &&
+                    _draftDate == null &&
                     !_saveInProgress)) {
               _loadedDate = today.dateKey;
               _titleController.text = today.title;
@@ -156,23 +156,29 @@ class _TodayPageState extends ConsumerState<TodayPage> {
   }
 
   void _queueAutoSave() {
-    _draft = (
-      date: _loadedDate!,
+    _draftDate = _loadedDate;
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = Timer(const Duration(milliseconds: 750), _flushAutoSave);
+  }
+
+  ({String date, String title, String text, String rich})? _takeDraft() {
+    final date = _draftDate;
+    if (date == null) return null;
+    _draftDate = null;
+    return (
+      date: date,
       title: _titleController.text,
       text: _textController.text,
       rich: _textController.json,
     );
-    _autoSaveTimer?.cancel();
-    _autoSaveTimer = Timer(const Duration(milliseconds: 750), _flushAutoSave);
   }
 
   Future<void> _flushAutoSave() async {
     _autoSaveTimer?.cancel();
     if (_saveInProgress) return;
 
-    final draft = _draft;
+    final draft = _takeDraft();
     if (draft == null) return;
-    _draft = null;
     _saveInProgress = true;
     try {
       await _model.saveManualContent(
@@ -182,11 +188,11 @@ class _TodayPageState extends ConsumerState<TodayPage> {
         richText: draft.rich,
       );
     } catch (_) {
-      _draft ??= draft;
+      _draftDate ??= draft.date;
       if (mounted) _showError('Could not autosave your changes.');
     } finally {
       _saveInProgress = false;
-      if (_draft != null && mounted) {
+      if (_draftDate != null && mounted) {
         _autoSaveTimer = Timer(
           const Duration(milliseconds: 750),
           _flushAutoSave,
@@ -438,7 +444,7 @@ class _TodayContent extends StatelessWidget {
             FocusManager.instance.primaryFocus?.unfocus();
             onTextEditingFinished();
           },
-          decoration: const InputDecoration(hintText: 'Title'),
+          decoration: journalTitleDecoration(context),
         ),
         const SizedBox(height: AppSpacing.lg),
         JournalEditor(controller: textController, images: today.imageLocations),
@@ -594,9 +600,6 @@ class _AutomaticDayState extends State<_AutomaticDay>
       _MomentFilter.personal => items.where((item) => item.isPersonal).toList(),
     };
     final entries = groupTimeline(filtered);
-    final photos = Neighbourhood.photoIndexes(
-      entries.map((entry) => entry.neighbourhood),
-    );
     final visits = items
         .where(
           (item) =>
@@ -737,7 +740,6 @@ class _AutomaticDayState extends State<_AutomaticDay>
               itemCount: entries.length,
               itemBuilder: (_, index) {
                 final isLast = index == entries.length - 1;
-                final showPhoto = photos.contains(index);
                 switch (entries[index]) {
                   case StayEntry(
                     :final head?,
@@ -752,10 +754,24 @@ class _AutomaticDayState extends State<_AutomaticDay>
                       merged: merged,
                       use24Hour: use24Hour,
                       isLast: isLast,
-                      showPhoto: showPhoto,
                       onEdit: () => widget.onItemTap(head),
                       onEditUpdate: widget.onItemTap,
                       onDelete: () => widget.onItemDelete(items),
+                    );
+                  case TripEntry trip:
+                    return TripCard(
+                      key: ValueKey('trip-${trip.items.first.id}'),
+                      trip: trip,
+                      use24Hour: use24Hour,
+                      isLast: isLast,
+                      onEditItem: widget.onItemTap,
+                      onDelete: () => widget.onItemDelete(trip.items),
+                      onOpen: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              TripReportPage(trip: trip, use24Hour: use24Hour),
+                        ),
+                      ),
                     );
                   case StayEntry stay:
                     return StayCard(
@@ -763,7 +779,6 @@ class _AutomaticDayState extends State<_AutomaticDay>
                       stay: stay,
                       use24Hour: use24Hour,
                       isLast: isLast,
-                      showPhoto: showPhoto,
                       onEditItem: widget.onItemTap,
                       onDelete: () => widget.onItemDelete(stay.items),
                     );
@@ -774,7 +789,6 @@ class _AutomaticDayState extends State<_AutomaticDay>
                       item: item,
                       use24Hour: use24Hour,
                       isLast: isLast,
-                      showPhoto: showPhoto,
                       onEdit: editable ? () => widget.onItemTap(item) : null,
                       onDelete: editable
                           ? () => widget.onItemDelete([item])
@@ -938,7 +952,11 @@ class _LocationCover extends ConsumerWidget {
     if (anchor == null) return const [];
     return [
       for (final item in named)
-        if (const Distance().as(LengthUnit.Meter, anchor, item.position!) <=
+        if (const DistanceHaversine().as(
+              LengthUnit.Meter,
+              anchor,
+              item.position!,
+            ) <=
             _herePlaceMetres)
           item,
     ];
@@ -954,13 +972,9 @@ class _LocationCover extends ConsumerWidget {
     final places = _placesAt(today.timelineItems, current);
     final place = places.firstOrNull;
 
-    // The photo: Wikimedia's if any of these entries has one, otherwise the
-    // Google Maps photo already saved for (or loaded by) its card.
-    final wikimedia = places
-        .map((item) => item.neighbourhood?.photo)
-        .firstWhere((photo) => photo != null, orElse: () => null);
+    // The Google Maps photo already saved for (or loaded by) its card.
     final googleItem = places.where((item) => item.showsPlacePhoto).firstOrNull;
-    final googlePhoto = wikimedia != null || googleItem == null
+    final googlePhoto = googleItem == null
         ? null
         : ref
               .watch(
@@ -998,13 +1012,6 @@ class _LocationCover extends ConsumerWidget {
       );
     }
 
-    if (wikimedia != null) {
-      return CachedPhoto(
-        url: Uri.parse(wikimedia.url),
-        headers: const {'User-Agent': WikimediaNeighbourhoodLookup.userAgent},
-        builder: (context, image) => cover(image),
-      );
-    }
     return cover(
       googlePhoto == null ? null : placePhotoImage(googlePhoto.image),
     );
@@ -1166,6 +1173,7 @@ Future<void> showTimelineItemEditor(
         .read(todayViewModelProvider.notifier)
         .updateSnippet(
           original: item,
+          occurredAt: draft.occurredAt,
           text: draft.text,
           mood: draft.mood,
           retainedImageLocations: draft.retainedImageLocations,
@@ -1277,9 +1285,9 @@ class _SnippetDialogState extends State<_SnippetDialog> {
     _retainedVoiceMemoLocations = [...?item?.voiceMemoLocations];
   }
 
-  // Only a new note's time can change: to any earlier time on the same day,
-  // never later than now.
-  bool get _canChangeTime => widget.item == null;
+  // A note's time can change to any time on its day up to now. Automatic
+  // events keep the time they were recorded.
+  bool get _canChangeTime => widget.item?.isAutomatic != true;
 
   bool get _isEarlier => _openedAt.difference(_occurredAt).inMinutes >= 1;
 
@@ -1316,6 +1324,10 @@ class _SnippetDialogState extends State<_SnippetDialog> {
   // Where the user was and the weather at the chosen time, from the day's
   // timeline; the current values while the note is for now.
   ({String location, String weather}) get _contextAtTime {
+    final item = widget.item;
+    if (item != null && item.occurredAt == _occurredAt) {
+      return (location: item.locationLabel, weather: item.weatherLabel);
+    }
     if (!_isEarlier) {
       return (location: widget.locationLabel, weather: widget.weatherLabel);
     }

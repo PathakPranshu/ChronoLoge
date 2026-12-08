@@ -6,14 +6,14 @@ import 'package:flutter_quill/flutter_quill.dart'
     show FlutterQuillLocalizations;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/themes/startup_theme.dart';
 import 'core/themes/theme.dart';
 import 'core/services/device_fonts.dart';
 import 'core/services/diagnostic_log_service.dart';
+import 'core/services/frame_stats.dart';
 import 'core/services/hourly_background_worker.dart';
 import 'features/authentication/views/authentication_gate.dart';
 import 'features/notifications/viewmodels/notification_view_model.dart';
-import 'features/settings/models/app_settings.dart';
-import 'features/settings/viewmodels/settings_view_model.dart';
 import 'firebase_options.dart';
 
 // The app starts here: initialize Flutter/Firebase, then create Riverpod.
@@ -43,6 +43,8 @@ Future<void> main() async {
     );
     rethrow;
   }
+  await RememberedTheme.load();
+  FrameStats.start();
   runApp(const ProviderScope(child: MainApp()));
 }
 
@@ -53,16 +55,13 @@ class MainApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(notificationViewModelProvider.select((_) => 0));
-    final themeSettings = ref.watch(
-      settingsViewModelProvider.select((settings) {
-        final value = settings.value ?? const AppSettings();
-        return (
-          isDarkMode: value.isDarkMode,
-          fontFamily: value.fontFamily,
-          accentColorValue: value.accentColorValue,
-        );
-      }),
+    // Signed in: the account's look, remembered for the next launch.
+    // Signed out: back to the default.
+    ref.listen(
+      appThemeLookProvider,
+      (_, look) => RememberedTheme.remember(look),
     );
+    final themeSettings = ref.watch(appThemeLookProvider);
     final accentColor = Color(themeSettings.accentColorValue);
 
     final family = ref

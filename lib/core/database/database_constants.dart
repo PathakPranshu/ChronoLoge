@@ -1,7 +1,6 @@
 // Table and column names live here to prevent spelling mistakes in SQL.
 abstract final class DatabaseConstants {
-  static const name = 'chronologe.db';
-  static const version = 17;
+  static const version = 19;
 }
 
 abstract final class DiarySettingsKeys {
@@ -87,8 +86,6 @@ abstract final class LocationSamplesTable {
   static const longitude = 'longitude';
   static const accuracyMetres = 'accuracy_metres';
   static const speedMetresSecond = 'speed_metres_second';
-  static const activity = 'activity';
-  static const activityConfidence = 'activity_confidence';
 }
 
 abstract final class PlacesTable {
@@ -105,6 +102,12 @@ abstract final class PlacesTable {
   static const visitCount = 'visit_count';
   static const isConfirmed = 'is_confirmed';
   static const isIgnored = 'is_ignored';
+
+  /// The stay's name from Google or the area (a Neighbourhood as JSON).
+  static const neighbourhood = 'neighbourhood';
+
+  /// The address of a place the user saved from a Google search.
+  static const address = 'address';
 }
 
 abstract final class VisitsTable {
@@ -117,8 +120,6 @@ abstract final class VisitsTable {
   static const longitude = 'longitude';
   static const confidence = 'confidence';
   static const isFirstVisit = 'is_first_visit';
-  static const landmarkName = 'landmark_name';
-  static const neighbourhood = 'neighbourhood';
 }
 
 abstract final class TripsTable {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:chronologe/core/database/account_storage.dart';
 import 'package:chronologe/core/database/database_providers.dart';
 import 'package:chronologe/core/database/diary_database.dart';
 import 'package:chronologe/core/notifications/notification_service.dart';
@@ -84,7 +85,14 @@ void main() {
       final savedPhoto = File(database.savedMedia.single.location);
       expect(
         savedPhoto.parent.path,
-        path.join(folder.path, 'diary_images', _visitDate, 'snippets'),
+        path.join(
+          folder.path,
+          'accounts',
+          _userId,
+          'diary_images',
+          _visitDate,
+          'snippets',
+        ),
       );
       expect(
         ascii.decode(savedPhoto.readAsBytesSync().take(4).toList()),
@@ -131,6 +139,8 @@ Widget _app(NotificationService notifications, DiaryDatabase database) {
     overrides: [
       notificationServiceProvider.overrideWithValue(notifications),
       diaryDatabaseProvider.overrideWithValue(database),
+      // The app shell only appears for a signed-in account.
+      accountProvider.overrideWithValue(const AccountStorage(_userId)),
       authenticatedUserProvider.overrideWith((ref) => Stream.value(null)),
       settingsViewModelProvider.overrideWith(_TestSettings.new),
       todayViewModelProvider.overrideWith(_TestToday.new),
@@ -203,6 +213,7 @@ class _TestDiaryDatabase extends Fake implements DiaryDatabase {
     required bool isAutomatic,
     required String mood,
     required List<DiaryMediaInput> media,
+    DateTime? movedTo,
   }) async {
     saved = (dateKey: date, itemId: id);
     savedText = text;

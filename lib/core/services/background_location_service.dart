@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -10,13 +9,14 @@ import '../database/database_constants.dart';
 import '../database/diary_database.dart';
 import '../database/settings_database.dart';
 import '../database/tracking_database.dart';
-import '../utils/display_helpers.dart';
 import '../notifications/notification_service.dart';
+import '../utils/display_helpers.dart';
 import 'android_background_health_service.dart';
 import 'diagnostic_log_service.dart';
-import 'landmark_recognition_service.dart';
 import 'location_accuracy.dart';
+import 'neighbourhood.dart';
 import 'open_meteo_weather_service.dart';
+import 'place_namer.dart';
 import 'reviewed_venue_service.dart';
 import 'trip_motion_service.dart';
 import 'trip_transport.dart';
@@ -74,161 +74,103 @@ extension BackgroundTrackingStatusLabel on BackgroundTrackingStatus {
   };
 }
 
-// How the live tracker is receiving locations.
-enum _TrackerMode {
-  // Foreground service with "Allow all the time".
-  background,
-  // Foreground service with "while using": runs on after the user leaves the
-  // app, but nothing can restart it from the background.
-  whileInUse,
-  // Plain stream, only while the app is open: the service could not start.
-  inAppOnly,
-}
+// How the tracker gets locations: a foreground service with "Allow all the
+// time", the same service with "While using", or a plain in-app stream when
+// the service could not start.
+enum _Mode { background, whileInUse, inAppOnly }
 
-/// Turns a stream of raw phone locations into useful diary events.
+/// Turns the phone's locations into diary events.
 ///
-/// The main steps are: save a point, detect a stay, create a visit or trip,
-/// check weather, and finally add an automatic timeline item.
+/// For every location: save it, leave the current visit when the user is
+/// more than 220 m away, add a "location update" after a move of 220 m,
+/// start a visit after 5 minutes within 120 m, and check the weather hourly.
 class BackgroundLocationService {
   BackgroundLocationService(
-    this._trackingDatabase,
-    this._diaryDatabase,
-    this._settingsDatabase, [
+    this._tracking,
+    this._diary,
+    this._settings, [
     this._weatherService = const OpenMeteoWeatherService(),
-    NotificationService? notificationService,
-  ]) : _notificationService =
-           notificationService ?? NotificationService.instance;
+    NotificationService? notifications,
+  ]) : _notifications = notifications ?? NotificationService.instance,
+       _namer = PlaceNamer(_tracking, _settings);
 
-  static const _stayRadiusMetres = 120.0;
-  static const _departureRadiusMetres = 220.0;
-  static const _maximumUsefulAccuracyMetres = 180.0;
-  static const _minimumStayDuration = Duration(minutes: 5);
-  static const _defaultWeatherRefresh = Duration(hours: 1);
-  static const _weatherRetryDelay = Duration(minutes: 10);
-  static const _weatherLocationChangeMetres = 1000.0;
-  static const _weatherFallbackMaximumAge = Duration(hours: 24);
-  static const _weatherFallbackMaximumAccuracyMetres = 2000.0;
-  static const _locationHeartbeatInterval = Duration(minutes: 30);
-  static const _defaultRetentionDays = 14;
-  static const _dailyBaselineEvent = 'day_baseline';
+  static const _stayRadius = 120.0;
+  static const _moveDistance = 220.0;
+  static const _stayTime = Duration(minutes: 5);
+  static const _weatherInterval = Duration(hours: 1);
+  static const _weatherRetry = Duration(minutes: 10);
 
-  final TrackingDatabase _trackingDatabase;
-  final DiaryDatabase _diaryDatabase;
-  final SettingsDatabase _settingsDatabase;
+  final TrackingDatabase _tracking;
+  final DiaryDatabase _diary;
+  final SettingsDatabase _settings;
   final OpenMeteoWeatherService _weatherService;
-  final NotificationService _notificationService;
-  final _reviewedVenueService = const ReviewedVenueService();
+  final NotificationService _notifications;
+  final PlaceNamer _namer;
   final _tripMotion = const TripMotionService();
 
-  StreamSubscription<Position>? _positionSubscription;
-  _TrackerMode _mode = _TrackerMode.background;
-  StreamSubscription<ServiceStatus>? _serviceStatusSubscription;
-  Timer? _candidateTimer;
-  Timer? _weatherTimer;
+  StreamSubscription<Position>? _positions;
+  StreamSubscription<ServiceStatus>? _serviceStatus;
+  _Mode _mode = _Mode.background;
   Future<void> _processing = Future.value();
   Future<BackgroundTrackingStatus>? _starting;
-  TrackingRow? _activeVisit;
-  TrackingRow? _activeTrip;
-  TrackingRow? _lastWeather;
-  _LocationPoint? _lastPoint;
-  _StayCandidate? _candidate;
-  int? _lastNeighbourhoodRefinement;
-  int? _nearbySnapshotId;
-  DateTime? _retryNearbyAt;
-  int _outsideVisitSamples = 0;
-  // The first reading outside the active visit, and the weather at that
-  // moment. A departure is confirmed one reading later but happened here.
-  ({_LocationPoint point, int? weatherId})? _departureStart;
-  DateTime? _lastCleanupAt;
-  DateTime? _lastWeatherFailureAt;
-  DateTime? _lastLocationHeartbeatAt;
-  String? _lastActivity;
-  Duration _weatherRefresh = _defaultWeatherRefresh;
-  int _retentionDays = _defaultRetentionDays;
+  Timer? _stayTimer;
+  Timer? _weatherTimer;
+  TrackingRow? _visit;
+  TrackingRow? _trip;
+  Position? _last;
+  _Stay? _stay;
+  int? _refinedVisitId;
+  DateTime? _weatherFailedAt;
+  DateTime? _cleanedAt;
 
   BackgroundTrackingStatus currentStatus = BackgroundTrackingStatus.disabled;
   void Function(BackgroundTrackingStatus status)? onStatusChanged;
   void Function()? onTimelineChanged;
 
-  // Starts continuous location updates after checking services and permission.
-  //
-  // Only user actions pass [requestPermission]. A permission prompt pauses and
-  // resumes the app, and the resume handler calls start() again, so prompting
-  // from automatic starts loops forever when the user hasn't chosen "Allow all
-  // the time" (Android 11+ closes that prompt instantly).
-  //
-  // Callers that arrive while a start is in progress share its result, because
-  // Android cancels a second concurrent permission request and reports it as
-  // denied.
+  // ---- Starting and stopping ----
+
+  /// Only user actions pass [requestPermission]: a permission prompt resumes
+  /// the app, which calls start() again, so automatic starts never prompt.
+  /// Calls made while a start is running share its result.
   Future<BackgroundTrackingStatus> start({
     bool requestPermission = false,
   }) async {
     final pending = _starting;
     if (pending != null) {
       final status = await pending;
-      if (!requestPermission || !_isPermissionProblem(status)) return status;
+      final permissionProblem =
+          status == BackgroundTrackingStatus.permissionDenied ||
+          status == BackgroundTrackingStatus.backgroundPermissionNeeded;
+      if (!requestPermission || !permissionProblem) return status;
     }
-    return _starting ??= _start(requestPermission: requestPermission)
+    return _starting ??= _start(requestPermission)
         .whenComplete(() => _starting = null);
   }
 
-  static bool _isPermissionProblem(BackgroundTrackingStatus status) =>
-      status == BackgroundTrackingStatus.permissionDenied ||
-      status == BackgroundTrackingStatus.backgroundPermissionNeeded;
-
-  Future<BackgroundTrackingStatus> _start({
-    required bool requestPermission,
-  }) async {
-    await DiagnosticLogService.record(
-      'tracking',
-      'Foreground tracker start requested',
-    );
-    if (_positionSubscription != null) {
-      // Picks up a permission change made in system settings since the start.
-      if (_mode != _TrackerMode.inAppOnly) {
-        final permission = await Geolocator.checkPermission();
-        if (permission == LocationPermission.always) {
-          _mode = _TrackerMode.background;
-        } else if (permission == LocationPermission.whileInUse) {
-          _mode = _TrackerMode.whileInUse;
+  Future<BackgroundTrackingStatus> _start(bool requestPermission) async {
+    if (_positions != null) {
+      // Picks up a permission change made in system settings.
+      final permission = await Geolocator.checkPermission();
+      if (_mode != _Mode.inAppOnly) {
+        if (permission == LocationPermission.always) _mode = _Mode.background;
+        if (permission == LocationPermission.whileInUse) {
+          _mode = _Mode.whileInUse;
         }
       }
       await syncTripMotion();
-      await DiagnosticLogService.record(
-        'tracking',
-        'Tracker was already active; mode=${_mode.name}',
-      );
       return _emit(_activeStatus);
     }
     if (!Platform.isAndroid && !Platform.isIOS) {
-      await DiagnosticLogService.record('tracking', 'Unsupported platform');
       return _emit(BackgroundTrackingStatus.unsupported);
     }
-
     _emit(BackgroundTrackingStatus.starting);
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
-        await DiagnosticLogService.record(
-          'tracking',
-          'Start blocked because device location services are off',
-        );
         return _emit(BackgroundTrackingStatus.locationServicesDisabled);
       }
-
       var permission = await Geolocator.checkPermission();
-      await DiagnosticLogService.record(
-        'tracking',
-        'Initial location permission=$permission',
-      );
       if (requestPermission && permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
-        await DiagnosticLogService.record(
-          'tracking',
-          'Permission after request=$permission',
-        );
-      }
-      if (permission == LocationPermission.denied) {
-        return _emit(BackgroundTrackingStatus.permissionDenied);
       }
       if (permission == LocationPermission.deniedForever) {
         return _emit(BackgroundTrackingStatus.permissionDeniedForever);
@@ -236,281 +178,105 @@ class BackgroundLocationService {
       if (requestPermission && permission == LocationPermission.whileInUse) {
         permission = await Geolocator.requestPermission();
       }
-      if (permission == LocationPermission.unableToDetermine) {
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.unableToDetermine) {
         return _emit(BackgroundTrackingStatus.permissionDenied);
       }
-      // "While using" still records: the foreground service started now, while
-      // the app is open, keeps receiving locations after the user leaves it.
+      // "While using" still records: a service started while the app is open
+      // keeps getting locations after the user leaves it.
       _mode = permission == LocationPermission.always
-          ? _TrackerMode.background
-          : _TrackerMode.whileInUse;
+          ? _Mode.background
+          : _Mode.whileInUse;
 
-      await _loadConfiguration();
       await _restoreState();
-      await _cleanOldSamples(DateTime.now().toUtc());
-
       if (Platform.isAndroid) {
         await AndroidBackgroundHealthService.check(writeLog: true);
       }
-
       final emulatorGps = await useEmulatorGps;
       try {
-        _openPositionStream(emulatorGps);
+        _listen(emulatorGps);
       } catch (error) {
-        // Android can refuse to start a location foreground service; a plain
-        // stream still records while the app is open.
-        await DiagnosticLogService.record(
-          'tracking',
-          'Foreground service could not start; using in-app stream',
-          error: error,
-        );
-        _mode = _TrackerMode.inAppOnly;
-        _openPositionStream(emulatorGps);
+        _log('Foreground service could not start; using in-app stream', error);
+        _mode = _Mode.inAppOnly;
+        _listen(emulatorGps);
       }
-      _serviceStatusSubscription = Geolocator.getServiceStatusStream().listen(
-        (status) => _emit(
-          status == ServiceStatus.enabled
-              ? _activeStatus
-              : BackgroundTrackingStatus.locationServicesDisabled,
-        ),
-      );
+      _serviceStatus = Geolocator.getServiceStatusStream().listen((status) {
+        if (status == ServiceStatus.disabled) {
+          _emit(BackgroundTrackingStatus.locationServicesDisabled);
+          return;
+        }
+        // Android can drop the location stream while location is off, so
+        // start it again when location comes back on.
+        unawaited(_positions?.cancel());
+        _listen(emulatorGps);
+        _log('Location back on; stream restarted');
+        _emit(_activeStatus);
+      });
       await syncTripMotion();
       unawaited(checkWeatherNow());
-      final locationSettings = _locationSettings(emulatorGps);
-      await DiagnosticLogService.record(
-        'tracking',
-        Platform.isAndroid
-            ? 'Movement-driven location stream started; mode=${_mode.name}, '
-                  'accuracy=${locationSettings.accuracy.name}, '
-                  'provider=${emulatorGps ? 'emulator GPS' : 'fused'}, '
-                  'distanceFilter=${locationSettings.distanceFilter}m'
-            : 'Adaptive iOS location stream started; mode=${_mode.name}, '
-                  'distanceFilter=75m, automaticPause=true',
-      );
+      _log('Tracker started; mode=${_mode.name}');
       return _emit(_activeStatus);
     } catch (error) {
-      await DiagnosticLogService.record(
-        'tracking',
-        'Foreground tracker failed to start',
-        error: error,
-      );
+      _log('Tracker failed to start', error);
       await stop();
       return _emit(BackgroundTrackingStatus.error);
     }
   }
 
-  // Stops location collection while leaving persisted visit state recoverable.
+  /// Stops listening. The open visit and trip stay saved for the next start.
   Future<void> stop() async {
-    await DiagnosticLogService.record(
-      'tracking',
-      'Stopping foreground tracker',
-    );
-    _candidateTimer?.cancel();
-    _candidateTimer = null;
+    _stayTimer?.cancel();
     _weatherTimer?.cancel();
-    _weatherTimer = null;
-    _candidate = null;
-    await _positionSubscription?.cancel();
-    _positionSubscription = null;
-    await _serviceStatusSubscription?.cancel();
-    _serviceStatusSubscription = null;
+    _stay = null;
+    await _positions?.cancel();
+    _positions = null;
+    await _serviceStatus?.cancel();
+    _serviceStatus = null;
     await _tripMotion.setCollecting(false);
     _emit(BackgroundTrackingStatus.disabled);
   }
 
   BackgroundTrackingStatus get _activeStatus => switch (_mode) {
-    _TrackerMode.background => BackgroundTrackingStatus.active,
-    _TrackerMode.whileInUse => BackgroundTrackingStatus.activeWhileInUse,
-    _TrackerMode.inAppOnly => BackgroundTrackingStatus.activeInAppOnly,
+    _Mode.background => BackgroundTrackingStatus.active,
+    _Mode.whileInUse => BackgroundTrackingStatus.activeWhileInUse,
+    _Mode.inAppOnly => BackgroundTrackingStatus.activeInAppOnly,
   };
 
-  // Listens for movement using the settings that fit the current mode.
-  void _openPositionStream(bool emulatorGps) {
-    _positionSubscription =
+  void _listen(bool emulatorGps) {
+    _positions =
         Geolocator.getPositionStream(
           locationSettings: _locationSettings(emulatorGps),
         ).listen(
-          _queuePosition,
-          onError: (Object error) =>
-              unawaited(_handleStreamError(error, emulatorGps)),
-          cancelOnError: false,
+          _queue,
+          onError: (Object error) => _onStreamError(error, emulatorGps),
         );
   }
 
-  // If the foreground-service stream fails, even with "Allow all the time",
-  // falls back to a plain stream that records while the app is open.
-  Future<void> _handleStreamError(Object error, bool emulatorGps) async {
-    await DiagnosticLogService.record(
-      'tracking',
-      'Location stream reported an error; mode=${_mode.name}',
-      error: error,
-    );
+  // If the service stream fails, records with a plain stream while the app
+  // is open.
+  Future<void> _onStreamError(Object error, bool emulatorGps) async {
+    _log('Location stream error; mode=${_mode.name}', error);
     if (error is LocationServiceDisabledException) {
       _emit(BackgroundTrackingStatus.locationServicesDisabled);
       return;
     }
-    if (_mode == _TrackerMode.inAppOnly || _positionSubscription == null) {
+    if (_mode == _Mode.inAppOnly || _positions == null) {
       _emit(BackgroundTrackingStatus.error);
       return;
     }
-    await _positionSubscription?.cancel();
-    _mode = _TrackerMode.inAppOnly;
+    await _positions?.cancel();
+    _mode = _Mode.inAppOnly;
     try {
-      _openPositionStream(emulatorGps);
-      await DiagnosticLogService.record(
-        'tracking',
-        'Switched to the in-app location stream',
-      );
+      _listen(emulatorGps);
       _emit(_activeStatus);
-    } catch (fallbackError) {
-      _positionSubscription = null;
-      await DiagnosticLogService.record(
-        'tracking',
-        'In-app location stream could not start either',
-        error: fallbackError,
-      );
+    } catch (error) {
+      _positions = null;
       _emit(BackgroundTrackingStatus.error);
     }
-  }
-
-  Future<DateTime?> _tripMotionEnabledAt() async => DateTime.tryParse(
-    await _settingsDatabase.getSetting(DiarySettingsKeys.tripMotionStart) ?? '',
-  );
-
-  // Applies the motion setting without restarting the location stream.
-  Future<void> syncTripMotion() async {
-    if (!Platform.isAndroid) return;
-    final enabledAt = await _tripMotionEnabledAt();
-    await _tripMotion.setCollecting(
-      _positionSubscription != null && enabledAt != null,
-    );
-  }
-
-  // Checks weather now and keeps it serialized with incoming location work.
-  Future<void> checkWeatherNow() {
-    if (_positionSubscription == null) {
-      return DiagnosticLogService.record(
-        'weather',
-        'Foreground weather check skipped because tracker is not active',
-      );
-    }
-    unawaited(
-      DiagnosticLogService.record('weather', 'Foreground weather check queued'),
-    );
-    _processing = _processing
-        .then((_) async {
-          await _refreshWeatherAtCurrentLocation();
-        })
-        .catchError((Object error, StackTrace _) {
-          _lastWeatherFailureAt = DateTime.now().toUtc();
-          unawaited(
-            DiagnosticLogService.record(
-              'weather',
-              'Foreground weather check failed',
-              error: error,
-            ),
-          );
-        });
-    return _processing.whenComplete(_scheduleNextWeatherCheck);
-  }
-
-  // Performs one self-contained check from an OS background worker.
-  Future<bool> runScheduledCheck({bool ignoreHourlyLimit = false}) async {
-    await DiagnosticLogService.record(
-      'weather',
-      'Scheduled check started; manualTest=$ignoreHourlyLimit',
-    );
-    if (!Platform.isAndroid && !Platform.isIOS) {
-      await DiagnosticLogService.record(
-        'weather',
-        'Skipped on unsupported platform',
-      );
-      return true;
-    }
-    final trackingSetting = await _settingsDatabase.getSetting(
-      DiarySettingsKeys.automaticTracking,
-    );
-    if (trackingSetting == 'false') {
-      await DiagnosticLogService.record(
-        'weather',
-        'Skipped because automatic tracking setting is off',
-      );
-      return true;
-    }
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      await DiagnosticLogService.record(
-        'weather',
-        'Failed because device location services are off',
-      );
-      return false;
-    }
-    final permission = await Geolocator.checkPermission();
-    if (permission != LocationPermission.always &&
-        permission != LocationPermission.whileInUse) {
-      await DiagnosticLogService.record(
-        'weather',
-        'Skipped because location permission=$permission',
-      );
-      return true;
-    }
-    if (permission == LocationPermission.whileInUse) {
-      // A fresh fix works while the tracker's service runs; otherwise the
-      // check falls back to the newest cached location.
-      await DiagnosticLogService.record(
-        'weather',
-        'Running with while-in-use permission; may use a cached location',
-      );
-    }
-
-    try {
-      await _loadConfiguration();
-      await _restoreState();
-      final dateKey = formatDateKey(DateTime.now());
-      final hasBaseline = await _diaryDatabase.hasTimelineEvent(
-        dateKey,
-        _dailyBaselineEvent,
-      );
-      final lastReadingAt = DateTime.tryParse(
-        _lastWeather?[WeatherSnapshotsTable.retrievedAt] as String? ?? '',
-      );
-      if (!ignoreHourlyLimit &&
-          hasBaseline &&
-          lastReadingAt != null &&
-          DateTime.now().toUtc().difference(lastReadingAt).abs() <
-              _weatherRefresh) {
-        final ageMinutes = DateTime.now()
-            .toUtc()
-            .difference(lastReadingAt)
-            .abs()
-            .inMinutes;
-        await DiagnosticLogService.record(
-          'weather',
-          'Skipped because last reading is only ${ageMinutes}m old',
-        );
-        return true;
-      }
-      return await _refreshWeatherAtCurrentLocation(force: ignoreHourlyLimit);
-    } catch (error) {
-      await DiagnosticLogService.record(
-        'weather',
-        'Scheduled check failed',
-        error: error,
-      );
-      return false;
-    }
-  }
-
-  // Opens the operating-system page where location access can be corrected.
-  Future<void> openRelevantSettings() async {
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      await Geolocator.openLocationSettings();
-      return;
-    }
-    await Geolocator.openAppSettings();
   }
 
   LocationSettings _locationSettings(bool emulatorGps) {
-    final inAppOnly = _mode == _TrackerMode.inAppOnly;
+    final inAppOnly = _mode == _Mode.inAppOnly;
     if (Platform.isAndroid) {
       return AndroidSettings(
         accuracy: emulatorGps ? LocationAccuracy.high : LocationAccuracy.medium,
@@ -534,1346 +300,770 @@ class BackgroundLocationService {
     return AppleSettings(
       accuracy: LocationAccuracy.medium,
       distanceFilter: 75,
-      activityType: ActivityType.other,
       pauseLocationUpdatesAutomatically: true,
       showBackgroundLocationIndicator: !inAppOnly,
       allowBackgroundLocationUpdates: !inAppOnly,
     );
   }
 
-  Future<void> _loadConfiguration() async {
-    final values = await Future.wait([
-      _settingsDatabase.getSetting('location_retention_days'),
-      _settingsDatabase.getSetting('weather_refresh_minutes'),
-    ]);
-    _retentionDays = int.tryParse(values[0] ?? '') ?? _defaultRetentionDays;
-    final weatherMinutes = int.tryParse(values[1] ?? '') ?? 60;
-    // Never let an old setting make automatic collection less than hourly.
-    _weatherRefresh = Duration(minutes: weatherMinutes.clamp(15, 60));
-    await DiagnosticLogService.record(
-      'tracking',
-      'Configuration loaded; weather interval=${_weatherRefresh.inMinutes}m',
-    );
-  }
-
   Future<void> _restoreState() async {
-    _activeVisit = await _trackingDatabase.getActiveVisit();
-    final savedTrip = await _trackingDatabase.getActiveTrip();
-    _activeTrip = savedTrip == null ? null : Map.of(savedTrip);
-    _lastWeather = await _trackingDatabase.getLatestWeatherSnapshot();
-
-    final recentSamples = await _trackingDatabase.getLocationSamples(
-      from: DateTime.now().toUtc().subtract(const Duration(hours: 6)),
-      to: DateTime.now().toUtc(),
-    );
-    if (recentSamples.isNotEmpty) {
-      final sample = recentSamples.last;
-      _lastPoint = _LocationPoint(
-        latitude: (sample[LocationSamplesTable.latitude]! as num).toDouble(),
-        longitude: (sample[LocationSamplesTable.longitude]! as num).toDouble(),
-        recordedAt: DateTime.parse(
-          sample[LocationSamplesTable.recordedAt]! as String,
-        ),
-      );
-    }
+    _visit = await _tracking.getActiveVisit();
+    _trip = await _tracking.getActiveTrip();
   }
 
-  void _queuePosition(Position position) {
-    _processing = _processing
-        .then((_) => _processPosition(position))
-        .catchError((Object error, StackTrace _) {
-          unawaited(
-            DiagnosticLogService.record(
-              'tracking',
-              'Processing a streamed location failed',
-              error: error,
-            ),
-          );
-          _emit(BackgroundTrackingStatus.error);
-        });
+  /// Turns the "travel mode" motion sensor on or off to match the setting.
+  Future<void> syncTripMotion() async {
+    if (!Platform.isAndroid) return;
+    await _tripMotion.setCollecting(
+      _positions != null && await _tripMotionStart() != null,
+    );
   }
 
-  Future<void> _processPosition(Position position) async {
-    final recordedAt = position.timestamp.toUtc();
-    final point = _LocationPoint(
-      latitude: position.latitude,
-      longitude: position.longitude,
-      recordedAt: recordedAt,
-    );
-    final activity = _activityForSpeed(position.speed);
-    final previousPoint = _lastPoint;
-    final distanceFromPrevious = previousPoint == null
-        ? 0.0
-        : Geolocator.distanceBetween(
-            previousPoint.latitude,
-            previousPoint.longitude,
-            point.latitude,
-            point.longitude,
-          );
-    final gapMinutes = previousPoint == null
-        ? null
-        : recordedAt.difference(previousPoint.recordedAt).abs().inMinutes;
-    final activityChanged = _lastActivity != activity;
-    final heartbeatIsDue =
-        _lastLocationHeartbeatAt == null ||
-        recordedAt.difference(_lastLocationHeartbeatAt!).abs() >=
-            _locationHeartbeatInterval;
-    if (activityChanged ||
-        heartbeatIsDue ||
-        distanceFromPrevious >= _departureRadiusMetres) {
-      final accuracy = position.accuracy.isFinite
-          ? '${position.accuracy.round()}m'
-          : 'unknown';
-      await DiagnosticLogService.record(
-        'tracking',
-        'Location stream fix; activity=$activity, accuracy=$accuracy, '
-            'distanceFromPrevious=${distanceFromPrevious.round()}m, '
-            'previousGap=${gapMinutes ?? 0}m',
-      );
-      _lastActivity = activity;
-      _lastLocationHeartbeatAt = recordedAt;
-    }
-    await _trackingDatabase.addLocationSample(
-      recordedAt: recordedAt,
-      latitude: position.latitude,
-      longitude: position.longitude,
-      accuracyMetres: position.accuracy,
-      speedMetresSecond:
-          position.speed.isFinite &&
-              position.speed >= 0 &&
-              (!position.hasSpeedAccuracy || position.speedAccuracy <= 2)
-          ? position.speed
-          : 0,
-      activity: activity,
-      activityConfidence: _activityConfidence(position.accuracy),
-    );
-    await _cleanOldSamples(recordedAt);
+  Future<DateTime?> _tripMotionStart() async => DateTime.tryParse(
+    await _settings.getSetting(DiarySettingsKeys.tripMotionStart) ?? '',
+  );
 
-    if (position.accuracy > _maximumUsefulAccuracyMetres) {
-      _lastPoint = point;
-      return;
-    }
-
-    await _recordTimelineLocation(point, position.accuracy, position.speed);
-    await _recordTripSegment(point);
-    if (_activeVisit != null) {
-      await _processActiveVisit(point, position.accuracy, position.speed);
+  /// Opens the system page that can fix location access.
+  Future<void> openRelevantSettings() async {
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      await Geolocator.openLocationSettings();
     } else {
-      await _processPossibleArrival(point, position.speed, position.accuracy);
+      await Geolocator.openAppSettings();
     }
-    _lastPoint = point;
+  }
+
+  // ---- Each location ----
+
+  // Locations are handled one at a time, in order.
+  void _queue(Position position) {
+    _processing = _processing.then((_) => _handle(position)).catchError((
+      Object error,
+    ) {
+      _log('Handling a location failed', error);
+      _emit(BackgroundTrackingStatus.error);
+    });
+  }
+
+  Future<void> _handle(Position p) async {
+    final speed = p.speed.isFinite && p.speed >= 0 ? p.speed : 0.0;
+    await _tracking.addLocationSample(
+      recordedAt: p.timestamp,
+      latitude: p.latitude,
+      longitude: p.longitude,
+      accuracyMetres: p.accuracy,
+      speedMetresSecond: speed,
+    );
+    await _deleteOldSamples();
+    if (p.accuracy > 180) return; // Too rough to tell where the user is.
+
+    await _addTripDistance(p);
+    if (_visit != null) {
+      await _checkVisit(p);
+    } else {
+      await _checkStay(p);
+    }
+    await _recordLocationUpdate(p);
+    _last = p;
     _emit(_activeStatus);
-    await _recordWeatherIfDue(point);
+    await _recordWeatherIfDue(p);
   }
 
-  // Saves a movement as soon as a reliable fix differs from the last diary location.
-  Future<void> _recordTimelineLocation(
-    _LocationPoint point,
-    double accuracy,
-    double speed,
-  ) async {
-    final age = DateTime.now().toUtc().difference(point.recordedAt).abs();
-    if (!accuracy.isFinite ||
-        accuracy <= 0 ||
-        accuracy > _maximumUsefulAccuracyMetres ||
-        age > const Duration(minutes: 5)) {
-      return;
-    }
-
-    final date = formatDateKey(point.recordedAt.toLocal());
-    final minimumMetres = math.max(_departureRadiusMetres, accuracy * 2);
-    final stationary = speed.isFinite && speed >= 0 && speed < 0.5;
-    final unlabelled = TimelineLocation(
-      recordedAt: point.recordedAt,
-      latitude: point.latitude,
-      longitude: point.longitude,
-    );
-    try {
-      final previous = await _diaryDatabase.getLatestTimelineLocation(date);
-      if (previous != null &&
-          !unlabelled.isNewerMoveFrom(previous, minimumMetres)) {
-        final pending = previous.pendingNeighbourhoodSnapshotId;
-        if (stationary &&
-            pending != null &&
-            Geolocator.distanceBetween(
-                  previous.latitude,
-                  previous.longitude,
-                  point.latitude,
-                  point.longitude,
-                ) <=
-                40) {
-          _lookUpNearbyContext(
-            pending,
-            previous.latitude,
-            previous.longitude,
-            accuracy,
-          );
-        }
-        return;
-      }
-      final label = await _locationName(point.latitude, point.longitude);
-      final snapshotId = await _diaryDatabase.saveAutomaticLocation(
-        date,
-        TimelineLocation(
-          recordedAt: point.recordedAt,
-          latitude: point.latitude,
-          longitude: point.longitude,
-          label: label,
-        ),
-        minimumMetres: minimumMetres,
-        accuracyMetres: stationary ? accuracy : null,
-      );
-      if (snapshotId != null) {
-        await DiagnosticLogService.record(
-          'database',
-          'Timeline location saved from a fresh fix',
-        );
-        await _departIfLeftVisit(point);
-        onTimelineChanged?.call();
-        if (stationary) {
-          _lookUpNearbyContext(
-            snapshotId,
-            point.latitude,
-            point.longitude,
-            accuracy,
-          );
-        }
-      }
-    } catch (error) {
-      await DiagnosticLogService.record(
-        'tracking',
-        'Could not record timeline location (${error.runtimeType})',
-      );
-    }
-  }
-
-  // A location change away from the open visit means the user has left it.
-  // Records "Left {place}" now, at the change's own time, instead of waiting
-  // for a second reading; departures sort before other items at equal times,
-  // so the diary reads "Departed", then the new location.
-  Future<void> _departIfLeftVisit(_LocationPoint point) async {
-    final visit = _activeVisit;
-    if (visit == null) return;
-    final distance = Geolocator.distanceBetween(
-      (visit[VisitsTable.latitude]! as num).toDouble(),
-      (visit[VisitsTable.longitude]! as num).toDouble(),
-      point.latitude,
-      point.longitude,
-    );
-    if (distance <= _departureRadiusMetres) return;
-    // Weather for the new place hasn't been fetched yet, so this is the
-    // weather where the user was.
-    final weatherId =
-        _departureStart?.weatherId ??
-        _lastWeather?[WeatherSnapshotsTable.id] as int?;
-    _outsideVisitSamples = 0;
-    _departureStart = null;
-    await _finishVisit(point, weatherId: weatherId);
-    await DiagnosticLogService.record(
-      'tracking',
-      'Departure recorded with the location change; '
-          'distance=${distance.round()}m',
-    );
-  }
-
-  // Retries context for the same stopped location without holding up tracking.
-  void _lookUpNearbyContext(
-    int snapshotId,
-    double latitude,
-    double longitude,
-    double accuracy,
-  ) {
-    if (_positionSubscription == null) return;
+  Future<void> _deleteOldSamples() async {
     final now = DateTime.now();
-    final retryAt = _retryNearbyAt;
-    if (_nearbySnapshotId == snapshotId &&
-        retryAt != null &&
-        now.isBefore(retryAt)) {
-      return;
-    }
-    _nearbySnapshotId = snapshotId;
-    _retryNearbyAt = now.add(const Duration(minutes: 2));
-    final places = LandmarkRecognitionService(
-      _trackingDatabase,
-      _settingsDatabase,
-    );
-    unawaited(
-      places
-          .nameStoppedLocation(
-            snapshotId,
-            latitude: latitude,
-            longitude: longitude,
-            accuracyMetres: accuracy,
-          )
-          .then((saved) {
-            if (saved) onTimelineChanged?.call();
-          }),
+    if (_cleanedAt != null && now.difference(_cleanedAt!).inHours < 12) return;
+    _cleanedAt = now;
+    await _tracking.deleteLocationSamplesBefore(
+      now.subtract(const Duration(days: 14)),
     );
   }
 
-  Future<void> _recordTripSegment(_LocationPoint point) async {
-    final trip = _activeTrip;
-    final previous = _lastPoint;
-    if (trip == null || previous == null) return;
+  Future<void> _addTripDistance(Position p) async {
+    final trip = _trip;
+    final last = _last;
+    if (trip == null || last == null) return;
+    final metres = _metres(last.latitude, last.longitude, p);
+    final seconds = p.timestamp.difference(last.timestamp).inSeconds.abs();
+    // Skips GPS jumps faster than ~250 km/h.
+    if (metres >= 10 && metres <= (seconds * 70).clamp(500, 10000)) {
+      await _tracking.addTripDistance(trip[TripsTable.id]! as int, metres);
+    }
+  }
 
-    final distance = Geolocator.distanceBetween(
-      previous.latitude,
-      previous.longitude,
-      point.latitude,
-      point.longitude,
+  // A "location update" after the user has moved 220 m (more for a rough
+  // fix) since the day's last one. Trip cards list only some of them.
+  Future<void> _recordLocationUpdate(Position p) async {
+    final age = DateTime.now().difference(p.timestamp).abs();
+    if (p.accuracy <= 0 || age > const Duration(minutes: 5)) return;
+    // At a visit, its arrival card already says where the user is.
+    if (_visit != null && _metresFrom(_visit!, p) <= _moveDistance) return;
+    final at = p.timestamp.toUtc();
+    final date = formatDateKey(at.toLocal());
+    final minimum = math.max(_moveDistance, p.accuracy * 2);
+    final previous = await _diary.getLatestTimelineLocation(date);
+    final here = TimelineLocation(
+      recordedAt: at,
+      latitude: p.latitude,
+      longitude: p.longitude,
     );
-    final elapsedSeconds = point.recordedAt
-        .difference(previous.recordedAt)
-        .inSeconds
-        .abs();
-    final maximumReasonableDistance = (elapsedSeconds * 70).clamp(500, 10000);
-    if (distance >= 10 && distance <= maximumReasonableDistance) {
-      await _trackingDatabase.addTripDistance(
-        trip[TripsTable.id]! as int,
-        distance,
+    if (previous != null && !here.isNewerMoveFrom(previous, minimum)) return;
+
+    final saved = await _placeAt(p.latitude, p.longitude, savedOnly: true);
+    final standingStill = p.speed >= 0 && p.speed < 0.5;
+    final snapshotId = await _diary.saveAutomaticLocation(
+      date,
+      TimelineLocation(
+        recordedAt: at,
+        latitude: p.latitude,
+        longitude: p.longitude,
+        label:
+            saved?[PlacesTable.nameColumn] as String? ??
+            await _areaLabel(p.latitude, p.longitude),
+      ),
+      minimumMetres: minimum,
+      accuracyMetres: standingStill ? p.accuracy : null,
+      savedPlaceId: saved?[PlacesTable.id] as int?,
+    );
+    if (snapshotId == null) return;
+    onTimelineChanged?.call();
+    if (standingStill && saved == null) {
+      _nameLater(
+        _namer.nameSnapshot(snapshotId, p.latitude, p.longitude, p.accuracy),
       );
-      trip[TripsTable.distanceMetres] =
-          (trip[TripsTable.distanceMetres]! as num).toDouble() + distance;
     }
   }
 
-  Future<void> _processActiveVisit(
-    _LocationPoint point,
-    double accuracy,
-    double speed,
-  ) async {
-    final visit = _activeVisit!;
-    final centre = (
-      latitude: (visit[VisitsTable.latitude]! as num).toDouble(),
-      longitude: (visit[VisitsTable.longitude]! as num).toDouble(),
-    );
-    final distance = Geolocator.distanceBetween(
-      centre.latitude,
-      centre.longitude,
-      point.latitude,
-      point.longitude,
-    );
-    if (distance <= _departureRadiusMetres) {
-      _outsideVisitSamples = 0;
-      _departureStart = null;
-      final visitId = visit[VisitsTable.id]! as int;
-      final arrivedAt = DateTime.parse(visit[VisitsTable.arrivedAt]! as String);
-      if (_lastNeighbourhoodRefinement != visitId &&
-          visit[VisitsTable.landmarkName] == null &&
-          distance <= 80 &&
-          accuracy > 0 &&
-          accuracy <= 35 &&
-          speed <= 2.5 &&
-          point.recordedAt.difference(arrivedAt) >=
-              const Duration(minutes: 8)) {
-        _lastNeighbourhoodRefinement = visitId;
-        unawaited(
-          _addNeighbourhoodContext(
-            visitId,
-            centre,
-            point,
-            accuracy,
-            refining: true,
-          ),
-        );
-      }
+  // ---- Visits and trips ----
+
+  // The single departure rule: one reading clearly outside the visit.
+  Future<void> _checkVisit(Position p) async {
+    final visit = _visit!;
+    final distance = _metresFrom(visit, p);
+    if (distance > math.max(_moveDistance, p.accuracy * 2)) {
+      // After a long gap with no readings (a flight, or the phone was off)
+      // the user left after the last reading here, not where they are now.
+      final last = _last;
+      final gap = last == null
+          ? Duration.zero
+          : p.timestamp.difference(last.timestamp);
+      final leftFromLast =
+          gap > const Duration(minutes: 10) &&
+          _metresFrom(visit, last!) <= _moveDistance;
+      await _leaveVisit(leftFromLast ? last : p);
+      _startStay(p);
       return;
     }
-
-    _outsideVisitSamples += 1;
-    _departureStart ??= (
-      point: point,
-      weatherId: _lastWeather?[WeatherSnapshotsTable.id] as int?,
-    );
-    if (_outsideVisitSamples < 2) return;
-    _outsideVisitSamples = 0;
-    final departure = _departureStart!;
-    _departureStart = null;
-    await _finishVisit(departure.point, weatherId: departure.weatherId);
-    _startCandidate(point);
+    // Once per visit, a precise fix after a while there can find a better
+    // name than the one from arriving.
+    final visitId = visit[VisitsTable.id]! as int;
+    final arrivedAt = DateTime.parse(visit[VisitsTable.arrivedAt]! as String);
+    if (_refinedVisitId != visitId &&
+        distance <= 80 &&
+        p.accuracy > 0 &&
+        p.accuracy <= 35 &&
+        p.speed <= 2.5 &&
+        p.timestamp.difference(arrivedAt) >= const Duration(minutes: 8)) {
+      _refinedVisitId = visitId;
+      _nameLater(_namePlace(visit[VisitsTable.placeId]! as int, p));
+    }
   }
 
-  // Ends the visit at [point], the first reading outside it, so the
-  // departure sorts before whatever was recorded at the new place.
-  Future<void> _finishVisit(_LocationPoint point, {int? weatherId}) async {
-    final visit = _activeVisit!;
-    final visitId = visit[VisitsTable.id]! as int;
-    final placeId = visit[VisitsTable.placeId] as int?;
-    await _trackingDatabase.endVisit(visitId, point.recordedAt);
-    final tripId = await _trackingDatabase.addTrip(
-      startedAt: point.recordedAt,
+  Future<void> _leaveVisit(Position p) async {
+    final visitId = _visit![VisitsTable.id]! as int;
+    // Another tracker (the hourly worker) may have ended it already.
+    _visit = await _tracking.getActiveVisit();
+    if (_visit?[VisitsTable.id] != visitId) return;
+    final placeId = _visit![VisitsTable.placeId]! as int;
+    final place = await _tracking.getPlace(placeId);
+    final label = _placeLabel(place);
+    await _tracking.endVisit(visitId, p.timestamp);
+    final tripId = await _tracking.addTrip(
+      startedAt: p.timestamp,
       startVisitId: visitId,
-      transportMode: TripTransport.moved.name,
     );
-    _activeTrip = {
-      TripsTable.id: tripId,
-      TripsTable.startedAt: point.recordedAt.toIso8601String(),
-      TripsTable.distanceMetres: 0.0,
-    };
-
-    final place = placeId == null
-        ? null
-        : await _trackingDatabase.getPlace(placeId);
-    final locationSnapshotId = await _trackingDatabase.addLocationSnapshot(
-      recordedAt: point.recordedAt,
-      latitude: point.latitude,
-      longitude: point.longitude,
-      locationLabel: _placeLabel(place),
-    );
-    await _diaryDatabase.addTimelineItem(
-      formatDateKey(point.recordedAt.toLocal()),
-      occurredAt: point.recordedAt,
-      textData: 'Left ${_placeLabel(place)}',
+    _trip = await _tracking.getActiveTrip();
+    await _diary.addTimelineItem(
+      formatDateKey(p.timestamp.toLocal()),
+      occurredAt: p.timestamp,
+      textData: 'Left $label',
       mood: '',
       source: 'automatic',
       eventType: 'departure',
-      locationSnapshotId: locationSnapshotId,
+      locationSnapshotId: await _tracking.addLocationSnapshot(
+        recordedAt: p.timestamp,
+        latitude: p.latitude,
+        longitude: p.longitude,
+        locationLabel: label,
+      ),
       placeId: placeId,
       visitId: visitId,
       tripId: tripId,
-      weatherSnapshotId: weatherId,
-      confidence: (visit[VisitsTable.confidence]! as num).toDouble(),
+      weatherSnapshotId: await _recentWeatherId(p),
+      confidence: (_visit![VisitsTable.confidence]! as num).toDouble(),
     );
-    _activeVisit = null;
+    _visit = null;
     onTimelineChanged?.call();
   }
 
-  Future<void> _processPossibleArrival(
-    _LocationPoint point,
-    double speedMetresSecond,
-    double accuracyMetres,
-  ) async {
-    if (speedMetresSecond > 2.5) {
-      _clearCandidate();
-      return;
-    }
-
-    final candidate = _candidate;
-    if (candidate == null) {
-      _startCandidate(point);
-      return;
-    }
-    final distance = Geolocator.distanceBetween(
-      candidate.latitude,
-      candidate.longitude,
-      point.latitude,
-      point.longitude,
-    );
-    if (distance > _stayRadiusMetres) {
-      _startCandidate(point);
-      return;
-    }
-
-    candidate.include(point);
-    if (point.recordedAt.difference(candidate.startedAt) >=
-        _minimumStayDuration) {
-      await _confirmArrival(candidate, point, accuracyMetres);
+  // A stay starts after 5 minutes within 120 m.
+  Future<void> _checkStay(Position p) async {
+    final stay = _stay;
+    if (p.speed > 2.5) {
+      _stayTimer?.cancel();
+      _stay = null;
+    } else if (stay == null ||
+        _metres(stay.latitude, stay.longitude, p) > _stayRadius) {
+      _startStay(p);
+    } else {
+      stay.add(p);
+      if (p.timestamp.difference(stay.startedAt) >= _stayTime) {
+        await _arrive(stay, p);
+      }
     }
   }
 
-  void _startCandidate(_LocationPoint point) {
-    _candidateTimer?.cancel();
-    _candidate = _StayCandidate.fromPoint(point);
-    _candidateTimer = Timer(_minimumStayDuration, () async {
+  // The stream may go quiet while the phone is still, so a timer asks for one
+  // more fix when the 5 minutes are up.
+  void _startStay(Position p) {
+    _stay = _Stay(p);
+    _stayTimer?.cancel();
+    _stayTimer = Timer(_stayTime, () async {
       try {
-        final position = await Geolocator.getCurrentPosition(
-          locationSettings: await locationFixSettings(
-            LocationAccuracy.medium,
-            const Duration(seconds: 20),
+        _queue(
+          await Geolocator.getCurrentPosition(
+            locationSettings: await locationFixSettings(
+              LocationAccuracy.medium,
+              const Duration(seconds: 20),
+            ),
           ),
         );
-        _queuePosition(position);
       } catch (_) {
-        // The regular position stream will retry dwell confirmation later.
+        // The next streamed location tries again.
       }
     });
   }
 
-  void _clearCandidate() {
-    _candidateTimer?.cancel();
-    _candidateTimer = null;
-    _candidate = null;
-  }
-
-  Future<void> _confirmArrival(
-    _StayCandidate candidate,
-    _LocationPoint confirmingPoint,
-    double accuracyMetres,
-  ) async {
-    final confirmedAt = confirmingPoint.recordedAt;
-    _clearCandidate();
-    final matchedPlace = await _findNearbyPlace(
-      candidate.latitude,
-      candidate.longitude,
-    );
-    final isFirstVisit = matchedPlace == null;
-    final placeId = matchedPlace == null
-        ? await _trackingDatabase.addPlace(
-            latitude: candidate.latitude,
-            longitude: candidate.longitude,
-            firstVisitedAt: candidate.startedAt,
-            name: await _locationName(candidate.latitude, candidate.longitude),
-          )
-        : matchedPlace[PlacesTable.id]! as int;
-
-    final visitId = await _trackingDatabase.addVisit(
-      arrivedAt: candidate.startedAt,
-      latitude: candidate.latitude,
-      longitude: candidate.longitude,
-      confidence: candidate.confidence,
+  Future<void> _arrive(_Stay stay, Position p) async {
+    _stayTimer?.cancel();
+    _stay = null;
+    final at = stay.startedAt;
+    final known = await _placeAt(stay.latitude, stay.longitude);
+    final isFirstVisit = known == null;
+    final placeId =
+        known?[PlacesTable.id] as int? ??
+        await _tracking.addPlace(
+          latitude: stay.latitude,
+          longitude: stay.longitude,
+          firstVisitedAt: at,
+          name: await _areaLabel(stay.latitude, stay.longitude),
+        );
+    final place = known ?? await _tracking.getPlace(placeId);
+    final label = _placeLabel(place);
+    final visitId = await _tracking.addVisit(
+      arrivedAt: at,
+      latitude: stay.latitude,
+      longitude: stay.longitude,
+      confidence: stay.confidence,
       placeId: placeId,
       isFirstVisit: isFirstVisit,
     );
-
-    int? completedTripId;
-    final activeTrip = _activeTrip;
-    if (activeTrip != null) {
-      completedTripId = activeTrip[TripsTable.id]! as int;
-      final from = DateTime.parse(activeTrip[TripsTable.startedAt]! as String);
-      final to = candidate.startedAt;
-      final enabledAt = await _tripMotionEnabledAt();
-      final motion = enabledAt == null
-          ? null
-          : await _tripMotion.transportForTrip(
-              from: from,
-              to: to,
-              enabledAt: enabledAt,
-            );
-      final transport =
-          motion ??
-          classifyTripTransport(
-            await _trackingDatabase.getLocationSamples(from: from, to: to),
-          );
-      await _trackingDatabase.endTrip(
-        completedTripId,
-        endedAt: candidate.startedAt,
-        endVisitId: visitId,
-        transportMode: transport.name,
-        distanceMetres: (activeTrip[TripsTable.distanceMetres]! as num)
-            .toDouble(),
-      );
-      await DiagnosticLogService.record(
-        'tracking',
-        'Trip completed; transport=${transport.name}; evidence=${motion == null ? 'GPS' : 'motion'}',
-      );
-      _activeTrip = null;
-    }
-
-    final place = matchedPlace ?? await _trackingDatabase.getPlace(placeId);
-    final locationSnapshotId = await _trackingDatabase.addLocationSnapshot(
-      recordedAt: candidate.startedAt,
-      latitude: candidate.latitude,
-      longitude: candidate.longitude,
-      locationLabel: _placeLabel(place),
-      accuracyMetres:
-          accuracyMetres +
-          Geolocator.distanceBetween(
-            candidate.latitude,
-            candidate.longitude,
-            confirmingPoint.latitude,
-            confirmingPoint.longitude,
-          ),
-    );
-    final dateKey = formatDateKey(candidate.startedAt.toLocal());
-    final timelineId = await _diaryDatabase.addTimelineItem(
-      dateKey,
-      occurredAt: candidate.startedAt,
+    _visit = await _tracking.getActiveVisit();
+    final tripId = await _endTrip(stay, visitId);
+    final date = formatDateKey(at.toLocal());
+    final timelineId = await _diary.addTimelineItem(
+      date,
+      occurredAt: at,
       textData: isFirstVisit
-          ? 'Visited a new place near ${_placeLabel(place)}'
-          : 'Arrived at ${_placeLabel(place)}',
+          ? 'Visited a new place near $label'
+          : 'Arrived at $label',
       mood: '',
       source: 'automatic',
       eventType: isFirstVisit ? 'new_place' : 'arrival',
-      locationSnapshotId: locationSnapshotId,
+      locationSnapshotId: await _tracking.addLocationSnapshot(
+        recordedAt: at,
+        latitude: stay.latitude,
+        longitude: stay.longitude,
+        locationLabel: label,
+        accuracyMetres: p.accuracy + _metres(stay.latitude, stay.longitude, p),
+      ),
       placeId: placeId,
       visitId: visitId,
-      tripId: completedTripId,
-      confidence: candidate.confidence,
+      tripId: tripId,
+      weatherSnapshotId: await _recentWeatherId(p),
+      confidence: stay.confidence,
     );
-    _activeVisit = {
-      VisitsTable.id: visitId,
-      VisitsTable.placeId: placeId,
-      VisitsTable.arrivedAt: candidate.startedAt.toIso8601String(),
-      VisitsTable.latitude: candidate.latitude,
-      VisitsTable.longitude: candidate.longitude,
-      VisitsTable.confidence: candidate.confidence,
-      VisitsTable.isFirstVisit: isFirstVisit ? 1 : 0,
-    };
-
-    if (place?[PlacesTable.isUserNamed] != 1) {
-      unawaited(
-        _addNeighbourhoodContext(
-          visitId,
-          (latitude: candidate.latitude, longitude: candidate.longitude),
-          confirmingPoint,
-          accuracyMetres,
-        ),
-      );
-    }
-    if (isFirstVisit) {
-      unawaited(
-        _showNewPlacePrompt(
-          visitId: visitId,
-          timelineId: timelineId,
-          dateKey: dateKey,
-          confirmingPoint: confirmingPoint,
-          accuracyMetres: accuracyMetres,
-        ),
-      );
-    }
     onTimelineChanged?.call();
-    await _recordWeatherIfDue(
-      _LocationPoint(
-        latitude: candidate.latitude,
-        longitude: candidate.longitude,
-        recordedAt: confirmedAt,
-      ),
-      force: true,
-    );
-  }
-
-  // Uses the confirmed stay and a precise fix when the device can get one.
-  Future<void> _addNeighbourhoodContext(
-    int visitId,
-    ({double latitude, double longitude}) stayCentre,
-    _LocationPoint point,
-    double accuracyMetres, {
-    bool refining = false,
-  }) async {
-    final landmarks = LandmarkRecognitionService(
-      _trackingDatabase,
-      _settingsDatabase,
-    );
-    try {
-      if (!await landmarks.isEnabled()) return;
-      if (refining) {
-        final active = await _trackingDatabase.getActiveVisit();
-        if (active == null ||
-            active[VisitsTable.id] != visitId ||
-            active[VisitsTable.landmarkName] != null) {
-          return;
-        }
-        final placeId = active[VisitsTable.placeId] as int?;
-        if (placeId != null &&
-            (await _trackingDatabase.getPlace(
-                  placeId,
-                ))?[PlacesTable.isUserNamed] ==
-                1) {
-          return;
-        }
-      }
-      var latitude = point.latitude;
-      var longitude = point.longitude;
-      if (accuracyMetres > 35 ||
-          accuracyMetres <= 0 ||
-          !accuracyMetres.isFinite) {
-        try {
-          final fix = await Geolocator.getCurrentPosition(
-            locationSettings: await locationFixSettings(
-              LocationAccuracy.high,
-              const Duration(seconds: 10),
-            ),
-          );
-          if (_activeVisit?[VisitsTable.id] == visitId &&
-              fix.speed <= 2.5 &&
-              fix.accuracy > 0 &&
-              (!accuracyMetres.isFinite ||
-                  accuracyMetres <= 0 ||
-                  fix.accuracy < accuracyMetres) &&
-              Geolocator.distanceBetween(
-                    latitude,
-                    longitude,
-                    fix.latitude,
-                    fix.longitude,
-                  ) <=
-                  _stayRadiusMetres) {
-            latitude = fix.latitude;
-            longitude = fix.longitude;
-            accuracyMetres = fix.accuracy;
-          }
-        } catch (_) {
-          // The confirmed stop can still use broader geographic context.
-        }
-      }
-      final saved = await landmarks.nameVisit(
-        visitId,
-        latitude: latitude,
-        longitude: longitude,
-        accuracyMetres: accuracyMetres,
-        stayCentre: stayCentre,
-        onlyLandmark: refining,
-      );
-      if (saved) onTimelineChanged?.call();
-    } catch (error) {
-      await DiagnosticLogService.record(
-        'neighbourhoods',
-        'Could not add visit context (${error.runtimeType})',
-      );
+    _nameLater(_namePlace(placeId, p));
+    if (isFirstVisit) {
+      unawaited(_showNewPlacePrompt(visitId, timelineId, date, p));
     }
   }
 
-  // Shows a first-visit prompt once when the user has allowed it.
-  Future<void> _showNewPlacePrompt({
-    required int visitId,
-    required int timelineId,
-    required String dateKey,
-    required _LocationPoint confirmingPoint,
-    required double accuracyMetres,
-  }) async {
-    try {
-      if (!await _canPromptForVisit(visitId)) {
-        await DiagnosticLogService.record(
-          'notifications',
-          'Skipped photo prompt because notifications are off or the visit ended',
-        );
-        return;
-      }
-
-      final venue = await _reviewedVenueService.lookup(
-        latitude: confirmingPoint.latitude,
-        longitude: confirmingPoint.longitude,
-        accuracyMetres: accuracyMetres,
-      );
-      if (venue == null) return;
-      if (!await _canPromptForVisit(visitId)) {
-        await DiagnosticLogService.record(
-          'notifications',
-          'Discarded venue match because notifications are off or the visit ended',
-        );
-        return;
-      }
-
-      final claimed = await _settingsDatabase.addSettingIfAbsent(
-        'reviewed_venue_prompt_${venue.userId}_${venue.placeId}',
-        'true',
-      );
-      if (!claimed) {
-        await DiagnosticLogService.record(
-          'notifications',
-          'Skipped photo prompt because the venue already had a prompt',
-        );
-        return;
-      }
-
-      final promptId = await _trackingDatabase.addMemoryPrompt(
-        visitId: visitId,
-        timelineItemId: timelineId,
-        createdAt: confirmingPoint.recordedAt,
-      );
-      if (promptId == 0) {
-        await DiagnosticLogService.record(
-          'notifications',
-          'Skipped photo prompt because the visit already had a prompt',
-        );
-        return;
-      }
-      await _notificationService.showNewPlacePrompt(
-        visitId: visitId,
-        userId: venue.userId,
-        dateKey: dateKey,
-        timelineItemId: timelineId,
-      );
-      await DiagnosticLogService.record(
-        'notifications',
-        'Submitted photo prompt to the system notification service',
-      );
-      await _trackingDatabase.updateMemoryPromptStatus(
-        promptId,
-        status: 'shown',
-        shownAt: DateTime.now(),
-      );
-    } catch (error) {
-      final reason = error is FirebaseFunctionsException
-          ? error.code
-          : error.runtimeType.toString();
-      await DiagnosticLogService.record(
-        'notifications',
-        'Could not check or show a reviewed venue prompt ($reason)',
-      );
-    }
+  // Ends the open trip and works out how the user travelled: a flight or
+  // train first, then the phone's motion sensor, then GPS speed.
+  Future<int?> _endTrip(_Stay stay, int visitId) async {
+    final trip = _trip;
+    if (trip == null) return null;
+    _trip = null;
+    final id = trip[TripsTable.id]! as int;
+    final from = DateTime.parse(trip[TripsTable.startedAt]! as String);
+    final arrivedAt = stay.startedAt;
+    final samples = await _tracking.getLocationSamples(
+      from: from,
+      to: arrivedAt,
+    );
+    final motionStart = await _tripMotionStart();
+    final transport =
+        await _longTripTransport(trip, stay, samples) ??
+        (motionStart == null
+            ? null
+            : await _tripMotion.transportForTrip(
+                from: from,
+                to: arrivedAt,
+                enabledAt: motionStart,
+              )) ??
+        classifyTripTransport(samples);
+    await _tracking.endTrip(
+      id,
+      endedAt: arrivedAt,
+      endVisitId: visitId,
+      transportMode: transport.name,
+    );
+    return id;
   }
 
-  Future<bool> _canPromptForVisit(int visitId) async {
-    final preferences = await Future.wait([
-      _settingsDatabase.getSetting('notifications_enabled'),
-      _settingsDatabase.getSetting(DiarySettingsKeys.reviewedVenuePrompts),
-    ]);
-    return _positionSubscription != null &&
-        _activeVisit?[VisitsTable.id] == visitId &&
-        preferences[0] == 'true' &&
-        preferences[1] == 'true';
-  }
-
-  Future<TrackingRow?> _findNearbyPlace(
-    double latitude,
-    double longitude,
+  // A trip of 20 km or more may be a flight or a train: Google checks its
+  // start, end and the places it paused for airports and railway stations.
+  Future<TripTransport?> _longTripTransport(
+    TrackingRow trip,
+    _Stay stay,
+    List<TrackingRow> samples,
   ) async {
-    TrackingRow? nearest;
-    var nearestDistance = double.infinity;
-    for (final place in await _trackingDatabase.getPlaces()) {
-      if (place[PlacesTable.isIgnored] == 1) continue;
+    final visit = await _tracking.getVisit(
+      trip[TripsTable.startVisitId]! as int,
+    );
+    if (visit == null) return null;
+    final TripPoint start = (
+      latitude: (visit[VisitsTable.latitude]! as num).toDouble(),
+      longitude: (visit[VisitsTable.longitude]! as num).toDouble(),
+    );
+    final TripPoint end = (latitude: stay.latitude, longitude: stay.longitude);
+    final metres = Geolocator.distanceBetween(
+      start.latitude,
+      start.longitude,
+      end.latitude,
+      end.longitude,
+    );
+    if (metres < 20000) return null;
+    final points = [
+      start,
+      ...tripPauses(samples, [start, end]),
+      end,
+    ];
+    final stops = await _namer.transitStops(points);
+    final transport = classifyLongTrip(
+      metres: metres,
+      time: stay.startedAt.difference(
+        DateTime.parse(trip[TripsTable.startedAt]! as String),
+      ),
+      stops: stops,
+    );
+    _log(
+      'Long trip: ${(metres / 1000).round()} km, stops=$stops, '
+      '${transport?.name}',
+    );
+    return transport;
+  }
+
+  // Names a stay with Google (or the area), unless the user saved the place
+  // or it already has a landmark name. Uses a precise fix when it can.
+  Future<bool> _namePlace(int placeId, Position p) async {
+    final place = await _tracking.getPlace(placeId);
+    final current = Neighbourhood.decode(place?[PlacesTable.neighbourhood]);
+    if (place == null ||
+        place[PlacesTable.isUserNamed] == 1 ||
+        current?.isLandmark == true) {
+      return false;
+    }
+    var fix = p;
+    if (p.accuracy > 35) {
+      try {
+        final precise = await Geolocator.getCurrentPosition(
+          locationSettings: await locationFixSettings(
+            LocationAccuracy.high,
+            const Duration(seconds: 10),
+          ),
+        );
+        if (precise.accuracy < p.accuracy &&
+            _metresFrom(place, precise) <= _stayRadius) {
+          fix = precise;
+        }
+      } catch (_) {
+        // The rough fix can still give the area.
+      }
+    }
+    return _namer.namePlace(placeId, fix.latitude, fix.longitude, fix.accuracy);
+  }
+
+  void _nameLater(Future<bool> naming) => unawaited(
+    naming.then((named) => named ? onTimelineChanged?.call() : null),
+  );
+
+  // The place at this spot. A place the user saved wins over one the app
+  // recorded, even if that one is nearer.
+  Future<TrackingRow?> _placeAt(
+    double latitude,
+    double longitude, {
+    bool savedOnly = false,
+  }) async {
+    TrackingRow? best;
+    var bestScore = double.infinity;
+    for (final place in await _tracking.getPlacesNear(latitude, longitude)) {
+      final saved = place[PlacesTable.isUserNamed] == 1;
       final distance = Geolocator.distanceBetween(
         latitude,
         longitude,
         (place[PlacesTable.latitude]! as num).toDouble(),
         (place[PlacesTable.longitude]! as num).toDouble(),
       );
-      final radius = (place[PlacesTable.radiusMetres]! as num).toDouble();
-      if (distance <= radius && distance < nearestDistance) {
-        nearest = place;
-        nearestDistance = distance;
+      if (distance > (place[PlacesTable.radiusMetres]! as num)) continue;
+      if (savedOnly && !saved) continue;
+      final score = saved ? distance - 100000 : distance;
+      if (score < bestScore) {
+        best = place;
+        bestScore = score;
       }
     }
-    return nearest;
+    return best;
   }
 
-  // Schedules the next hourly check, midnight baseline, or network retry.
-  void _scheduleNextWeatherCheck() {
-    _weatherTimer?.cancel();
-    if (_positionSubscription == null) return;
+  // ---- Weather ----
 
-    final now = DateTime.now();
-    Duration delay;
-    final failedAt = _lastWeatherFailureAt;
-    if (failedAt != null) {
-      final elapsed = now.toUtc().difference(failedAt).abs();
-      final remaining = _weatherRetryDelay - elapsed;
-      delay = remaining > Duration.zero
-          ? remaining
-          : const Duration(seconds: 1);
-    } else {
-      final retrievedAtText =
-          _lastWeather?[WeatherSnapshotsTable.retrievedAt] as String?;
-      final retrievedAt = DateTime.tryParse(retrievedAtText ?? '');
-      if (retrievedAt == null) {
-        delay = _weatherRetryDelay;
-      } else {
-        final elapsed = now.toUtc().difference(retrievedAt).abs();
-        final remaining = _weatherRefresh - elapsed;
-        delay = remaining > Duration.zero
-            ? remaining
-            : const Duration(seconds: 1);
-      }
-    }
+  /// Checks the weather now. Used when the app opens.
+  Future<void> checkWeatherNow() {
+    if (_positions == null) return Future.value();
+    _processing = _processing.then((_) => _refreshWeather()).catchError((
+      Object error,
+    ) {
+      _weatherFailedAt = DateTime.now();
+      _log('Weather check failed', error);
+      return false;
+    });
+    return _processing.whenComplete(_scheduleWeather);
+  }
 
-    final nextMidnight = DateTime(
-      now.year,
-      now.month,
-      now.day + 1,
-    ).add(const Duration(seconds: 2));
-    final untilMidnight = nextMidnight.difference(now);
-    if (untilMidnight < delay) delay = untilMidnight;
-
-    unawaited(
-      DiagnosticLogService.record(
-        'scheduler',
-        'Foreground weather timer scheduled in ${delay.inMinutes}m',
-      ),
+  /// One check from the hourly background worker. Returns false to retry.
+  Future<bool> runScheduledCheck({bool ignoreHourlyLimit = false}) async {
+    if (!Platform.isAndroid && !Platform.isIOS) return true;
+    final setting = await _settings.getSetting(
+      DiarySettingsKeys.automaticTracking,
     );
+    if (setting == 'false') return true;
+    if (!await Geolocator.isLocationServiceEnabled()) return false;
+    final permission = await Geolocator.checkPermission();
+    if (permission != LocationPermission.always &&
+        permission != LocationPermission.whileInUse) {
+      return true;
+    }
+    try {
+      await _restoreState();
+      return await _refreshWeather(force: ignoreHourlyLimit);
+    } catch (error) {
+      _log('Scheduled check failed', error);
+      return false;
+    }
+  }
 
-    _weatherTimer = Timer(delay, () {
-      unawaited(checkWeatherNow());
+  // Next check: an hour after the last reading, 10 minutes after a failure,
+  // or just after midnight for the new day's "Day started".
+  void _scheduleWeather() {
+    _weatherTimer?.cancel();
+    if (_positions == null) return;
+    final now = DateTime.now();
+    final failedAt = _weatherFailedAt;
+    _tracking.getLatestWeatherSnapshot().then((last) {
+      final lastAt = DateTime.tryParse(
+        last?[WeatherSnapshotsTable.retrievedAt] as String? ?? '',
+      );
+      var delay = failedAt != null
+          ? _weatherRetry - now.difference(failedAt)
+          : lastAt == null
+          ? _weatherRetry
+          : _weatherInterval - now.difference(lastAt);
+      final midnight = DateTime(now.year, now.month, now.day + 1, 0, 0, 2);
+      if (midnight.difference(now) < delay) delay = midnight.difference(now);
+      if (delay.isNegative) delay = Duration.zero;
+      _weatherTimer = Timer(delay, () => unawaited(checkWeatherNow()));
     });
   }
 
-  // Uses a fresh fix when possible, then falls back to a recent cached point.
-  Future<bool> _refreshWeatherAtCurrentLocation({bool force = false}) async {
-    await DiagnosticLogService.record(
-      'weather',
-      'Requesting a current location fix',
-    );
+  // A fresh fix when possible, otherwise the phone's last known location.
+  Future<bool> _refreshWeather({bool force = false}) async {
+    Position? p;
     try {
-      final position = await Geolocator.getCurrentPosition(
+      p = await Geolocator.getCurrentPosition(
         locationSettings: await locationFixSettings(
           LocationAccuracy.medium,
           const Duration(seconds: 20),
         ),
       );
-      await DiagnosticLogService.record(
-        'weather',
-        'Fresh location fix received; accuracy=${position.accuracy.round()}m',
-      );
-      if (position.accuracy <= _weatherFallbackMaximumAccuracyMetres) {
-        final point = _LocationPoint(
-          latitude: position.latitude,
-          longitude: position.longitude,
-          recordedAt: position.timestamp.toUtc(),
-        );
-        await _recordTimelineLocation(point, position.accuracy, position.speed);
-        return await _recordWeatherIfDue(point, force: force);
-      }
-      await DiagnosticLogService.record(
-        'weather',
-        'Fresh fix was too inaccurate for weather; trying cached location',
-      );
-    } catch (error) {
-      await DiagnosticLogService.record(
-        'weather',
-        'Fresh location fix unavailable; trying cached location',
-        error: error,
-      );
-    }
-
-    final cachedPoint = await _cachedWeatherPoint();
-    if (cachedPoint == null) {
-      _lastWeatherFailureAt = DateTime.now().toUtc();
-      await DiagnosticLogService.record(
-        'weather',
-        'Weather check failed because no recent cached location was available',
-      );
-      return false;
-    }
-    return _recordWeatherIfDue(cachedPoint, force: force);
-  }
-
-  Future<_LocationPoint?> _cachedWeatherPoint() async {
-    try {
-      final systemPosition = await Geolocator.getLastKnownPosition(
+      if (_visit != null) await _checkVisit(p);
+      await _recordLocationUpdate(p);
+    } catch (_) {
+      p = await Geolocator.getLastKnownPosition(
         forceAndroidLocationManager: await useEmulatorGps,
       );
-      if (systemPosition != null &&
-          _isUsableWeatherFallback(
-            recordedAt: systemPosition.timestamp,
-            accuracyMetres: systemPosition.accuracy,
-          )) {
-        final ageMinutes = DateTime.now()
-            .toUtc()
-            .difference(systemPosition.timestamp.toUtc())
-            .abs()
-            .inMinutes;
-        await DiagnosticLogService.record(
-          'weather',
-          'Using system cached location; age=${ageMinutes}m, '
-              'accuracy=${systemPosition.accuracy.round()}m',
-        );
-        return _LocationPoint(
-          latitude: systemPosition.latitude,
-          longitude: systemPosition.longitude,
-          recordedAt: systemPosition.timestamp.toUtc(),
-        );
-      }
-    } catch (error) {
-      await DiagnosticLogService.record(
-        'weather',
-        'System cached location could not be read',
-        error: error,
-      );
+      final age = p == null ? null : DateTime.now().difference(p.timestamp);
+      if (age == null || age > const Duration(hours: 24)) p = null;
     }
-
-    final sample = await _trackingDatabase.getLatestLocationSample();
-    if (sample == null) return null;
-    final recordedAt = DateTime.tryParse(
-      sample[LocationSamplesTable.recordedAt] as String? ?? '',
-    );
-    final accuracy = (sample[LocationSamplesTable.accuracyMetres] as num?)
-        ?.toDouble();
-    if (recordedAt == null ||
-        accuracy == null ||
-        !_isUsableWeatherFallback(
-          recordedAt: recordedAt,
-          accuracyMetres: accuracy,
-        )) {
-      await DiagnosticLogService.record(
-        'weather',
-        'Newest database location was too old or inaccurate for fallback',
-      );
-      return null;
+    if (p == null || p.accuracy > 2000) {
+      _weatherFailedAt = DateTime.now();
+      _log('No location for the weather');
+      return false;
     }
-
-    final ageMinutes = DateTime.now()
-        .toUtc()
-        .difference(recordedAt.toUtc())
-        .abs()
-        .inMinutes;
-    await DiagnosticLogService.record(
-      'weather',
-      'Using encrypted database location; age=${ageMinutes}m, '
-          'accuracy=${accuracy.round()}m',
-    );
-    return _LocationPoint(
-      latitude: (sample[LocationSamplesTable.latitude]! as num).toDouble(),
-      longitude: (sample[LocationSamplesTable.longitude]! as num).toDouble(),
-      recordedAt: recordedAt.toUtc(),
-    );
+    return _recordWeatherIfDue(p, force: force);
   }
 
-  bool _isUsableWeatherFallback({
-    required DateTime recordedAt,
-    required double accuracyMetres,
-  }) {
-    final age = DateTime.now().toUtc().difference(recordedAt.toUtc()).abs();
-    return age <= _weatherFallbackMaximumAge &&
-        accuracyMetres <= _weatherFallbackMaximumAccuracyMetres;
-  }
-
-  Future<bool> _recordWeatherIfDue(
-    _LocationPoint point, {
-    bool force = false,
-  }) async {
-    final dateKey = formatDateKey(DateTime.now());
-    final needsDailyBaseline = !await _diaryDatabase.hasTimelineEvent(
-      dateKey,
-      _dailyBaselineEvent,
-    );
-    final failedAt = _lastWeatherFailureAt;
+  // Adds "Day started" once a day, then an hourly check-in (or "Weather
+  // changed") when an hour has passed or the user is over 1 km away.
+  Future<bool> _recordWeatherIfDue(Position p, {bool force = false}) async {
+    final now = DateTime.now();
+    final date = formatDateKey(now);
+    final failedAt = _weatherFailedAt;
     if (!force &&
         failedAt != null &&
-        DateTime.now().toUtc().difference(failedAt).abs() <
-            _weatherRetryDelay) {
-      final retryIn =
-          _weatherRetryDelay -
-          DateTime.now().toUtc().difference(failedAt).abs();
-      await DiagnosticLogService.record(
-        'weather',
-        'Skipped during retry cooldown; retry in ${retryIn.inMinutes}m',
-      );
+        now.difference(failedAt) < _weatherRetry) {
       return true;
     }
-    final previous = _lastWeather;
-    if (!force &&
-        !needsDailyBaseline &&
-        _lastWeatherFailureAt == null &&
-        previous != null) {
-      final retrievedAt = DateTime.tryParse(
-        previous[WeatherSnapshotsTable.retrievedAt]! as String,
-      );
-      final refreshIsDue =
-          retrievedAt == null ||
-          DateTime.now().toUtc().difference(retrievedAt).abs() >=
-              _weatherRefresh;
-      final previousLatitude = previous[WeatherSnapshotsTable.latitude] as num?;
-      final previousLongitude =
-          previous[WeatherSnapshotsTable.longitude] as num?;
-      final locationChanged =
-          previousLatitude != null &&
-          previousLongitude != null &&
-          Geolocator.distanceBetween(
-                previousLatitude.toDouble(),
-                previousLongitude.toDouble(),
-                point.latitude,
-                point.longitude,
-              ) >=
-              _weatherLocationChangeMetres;
-      if (!refreshIsDue && !locationChanged) {
-        await DiagnosticLogService.record(
-          'weather',
-          'No reading needed yet; no large location change detected',
-        );
-        return true;
-      }
-    }
+    final needsBaseline = !await _diary.hasTimelineEvent(date, 'day_baseline');
+    final last = await _tracking.getLatestWeatherSnapshot();
+    // On the move, weather is checked hourly; moving 1 km doesn't count.
+    final near = _visit == null ? double.infinity : 1000.0;
+    if (!force && !needsBaseline && _isRecentNear(last, p, near)) return true;
 
     try {
-      await DiagnosticLogService.record(
-        'weather',
-        'Calling Open-Meteo; dailyBaseline=$needsDailyBaseline, forced=$force',
-      );
       final weather = await _weatherService.loadCurrent(
-        latitude: point.latitude,
-        longitude: point.longitude,
+        latitude: p.latitude,
+        longitude: p.longitude,
       );
-      final retrievedAt = DateTime.now().toUtc();
-      _lastWeatherFailureAt = null;
-      await DiagnosticLogService.record(
-        'weather',
-        'Open-Meteo returned ${weather.condition}, '
-            '${weather.temperature.round()}C, code=${weather.weatherCode}',
+      _weatherFailedAt = null;
+      final weatherId = await _tracking.addWeatherSnapshot(
+        weather,
+        latitude: p.latitude,
+        longitude: p.longitude,
+        label: '${weather.condition}, ${weather.temperature.round()}°C',
       );
-      final weatherId = await _trackingDatabase.addWeatherSnapshot(
-        observedAt: retrievedAt,
-        retrievedAt: retrievedAt,
-        latitude: point.latitude,
-        longitude: point.longitude,
-        temperatureCelsius: weather.temperature,
-        apparentTemperatureCelsius: weather.apparentTemperature,
-        precipitationMm: weather.precipitation,
-        cloudCoverPercent: weather.cloudCover,
-        windSpeedKph: weather.windSpeed,
-        weatherCode: weather.weatherCode,
-        weatherLabel: '${weather.condition}, ${weather.temperature.round()}°C',
-      );
-      final oldTemperature =
-          (previous?[WeatherSnapshotsTable.temperatureCelsius] as num?)
-              ?.toDouble();
-      final oldWeatherCode =
-          (previous?[WeatherSnapshotsTable.weatherCode] as num?)?.round();
-      final temperatureChanged =
-          oldTemperature != null &&
-          oldTemperature.round() != weather.temperature.round();
-      final conditionChanged =
-          oldWeatherCode != null &&
-          OpenMeteoWeatherService.weatherLabel(oldWeatherCode) !=
-              weather.condition;
-      _lastWeather = {
-        WeatherSnapshotsTable.id: weatherId,
-        WeatherSnapshotsTable.retrievedAt: retrievedAt.toIso8601String(),
-        WeatherSnapshotsTable.latitude: point.latitude,
-        WeatherSnapshotsTable.longitude: point.longitude,
-        WeatherSnapshotsTable.temperatureCelsius: weather.temperature,
-        WeatherSnapshotsTable.weatherCode: weather.weatherCode,
-      };
+      final change = _weatherChange(last, weather);
 
-      final activeVisit = _activeVisit;
-      final visit =
-          activeVisit != null &&
-              Geolocator.distanceBetween(
-                    point.latitude,
-                    point.longitude,
-                    (activeVisit[VisitsTable.latitude]! as num).toDouble(),
-                    (activeVisit[VisitsTable.longitude]! as num).toDouble(),
-                  ) <=
-                  _departureRadiusMetres
-          ? activeVisit
+      // Reuses the visit, or the day's last location when it's close by,
+      // instead of saving the same spot again.
+      final visit = _visit != null && _metresFrom(_visit!, p) <= _moveDistance
+          ? _visit
           : null;
-      final weatherChanged =
-          (temperatureChanged || conditionChanged) &&
-          oldTemperature != null &&
-          oldWeatherCode != null;
-      if (!needsDailyBaseline &&
-          weatherChanged &&
-          await _repeatsLatestWeather(
-            dateKey,
-            point,
-            visitId: visit?[VisitsTable.id] as int?,
-            temperatureCelsius: weather.temperature,
-            weatherCode: weather.weatherCode,
-          )) {
-        return true;
+      int? snapshotId;
+      if (visit == null) {
+        final latest = await _diary.getLatestTimelineLocation(date);
+        snapshotId =
+            latest != null &&
+                _metres(latest.latitude, latest.longitude, p) <= _moveDistance
+            ? latest.snapshotId
+            : await _tracking.addLocationSnapshot(
+                recordedAt: now,
+                latitude: p.latitude,
+                longitude: p.longitude,
+                locationLabel: await _areaLabel(p.latitude, p.longitude),
+              );
       }
-
-      final placeId = visit?[VisitsTable.placeId] as int?;
-      final place = placeId == null
-          ? null
-          : await _trackingDatabase.getPlace(placeId);
-      var locationLabel = _placeLabel(place);
-      if (place == null || locationLabel == 'this place') {
-        locationLabel = await _locationName(point.latitude, point.longitude);
-      }
-      final locationSnapshotId = await _trackingDatabase.addLocationSnapshot(
-        recordedAt: retrievedAt,
-        latitude: point.latitude,
-        longitude: point.longitude,
-        locationLabel: locationLabel,
-      );
-      final eventType = needsDailyBaseline
-          ? _dailyBaselineEvent
-          : weatherChanged
-          ? 'weather'
-          : 'hourly_checkin';
-      final textData = needsDailyBaseline
-          ? 'Recording your diary for today'
-          : weatherChanged
-          ? _weatherChangeText(
-              oldTemperature: oldTemperature,
-              oldWeatherCode: oldWeatherCode,
-              newTemperature: weather.temperature,
-              newWeatherCode: weather.weatherCode,
-            )
-          : 'Hourly check-in';
-      await _diaryDatabase.addTimelineItem(
-        dateKey,
-        occurredAt: retrievedAt,
-        textData: textData,
+      // "Day started" takes the location's own time so it comes first.
+      final fixAt = p.timestamp.toLocal();
+      final useFixTime =
+          needsBaseline &&
+          formatDateKey(fixAt) == date &&
+          now.difference(fixAt) < const Duration(minutes: 5);
+      await _diary.addTimelineItem(
+        date,
+        occurredAt: useFixTime ? fixAt : now,
+        textData: needsBaseline
+            ? 'Recording your diary for today'
+            : change ?? 'Hourly check-in',
         mood: '',
         source: 'automatic',
-        eventType: eventType,
-        locationSnapshotId: locationSnapshotId,
-        placeId: placeId,
+        eventType: needsBaseline
+            ? 'day_baseline'
+            : change != null
+            ? 'weather'
+            : 'hourly_checkin',
+        locationSnapshotId: snapshotId,
+        placeId: visit?[VisitsTable.placeId] as int?,
         visitId: visit?[VisitsTable.id] as int?,
         weatherSnapshotId: weatherId,
-      );
-      await DiagnosticLogService.record(
-        'database',
-        'Timeline item saved; date=$dateKey, eventType=$eventType',
       );
       onTimelineChanged?.call();
       return true;
     } catch (error) {
-      _lastWeatherFailureAt = DateTime.now().toUtc();
-      await DiagnosticLogService.record(
-        'weather',
-        'Weather fetch or timeline save failed',
-        error: error,
-      );
-      _scheduleNextWeatherCheck();
+      _weatherFailedAt = now;
+      _log('Weather fetch failed', error);
+      _scheduleWeather();
       return false;
     }
   }
 
-  // True when the day's newest item is a weather update at this same place
-  // with this same weather, i.e. a duplicate saved by another tracker run.
-  Future<bool> _repeatsLatestWeather(
-    String dateKey,
-    _LocationPoint point, {
-    required int? visitId,
-    required double temperatureCelsius,
-    required int weatherCode,
-  }) async {
-    final bubble = await _diaryDatabase.latestWeatherBubble(dateKey);
-    if (bubble == null) return false;
-    final bubbleLatitude = bubble.latitude;
-    final bubbleLongitude = bubble.longitude;
-    final samePlace = visitId != null && bubble.visitId != null
-        ? visitId == bubble.visitId
-        : bubbleLatitude != null &&
-              bubbleLongitude != null &&
-              Geolocator.distanceBetween(
-                    bubbleLatitude,
-                    bubbleLongitude,
-                    point.latitude,
-                    point.longitude,
-                  ) <=
-                  _departureRadiusMetres;
-    if (!samePlace) return false;
-
-    final newTemperature = temperatureCelsius.round();
-    final newCondition = OpenMeteoWeatherService.weatherLabel(weatherCode);
-    final oldTemperature = bubble.temperatureCelsius?.round();
-    final oldCode = bubble.weatherCode;
-    final oldCondition = oldCode == null
-        ? null
-        : OpenMeteoWeatherService.weatherLabel(oldCode);
-    if (oldTemperature != newTemperature || oldCondition != newCondition) {
-      return false;
+  // "Weather changed from 24°C to 27°C", or null when nothing changed.
+  String? _weatherChange(TrackingRow? last, OpenMeteoWeather weather) {
+    final oldTemperature =
+        (last?[WeatherSnapshotsTable.temperatureCelsius] as num?)?.round();
+    final oldCode = (last?[WeatherSnapshotsTable.weatherCode] as num?)?.round();
+    if (oldTemperature == null || oldCode == null) return null;
+    final newTemperature = weather.temperature.round();
+    if (oldTemperature != newTemperature) {
+      return 'Weather changed from $oldTemperature°C to $newTemperature°C';
     }
-    await DiagnosticLogService.record(
-      'weather',
-      'Reading repeats the latest weather update; nothing added',
+    final oldCondition = OpenMeteoWeatherService.weatherLabel(oldCode);
+    if (oldCondition == weather.condition) return null;
+    return 'Weather changed from $oldCondition to ${weather.condition}';
+  }
+
+  // The last reading, when it's under an hour old and close to [p].
+  Future<int?> _recentWeatherId(Position p) async {
+    final last = await _tracking.getLatestWeatherSnapshot();
+    return _isRecentNear(last, p, 1000)
+        ? last![WeatherSnapshotsTable.id] as int
+        : null;
+  }
+
+  bool _isRecentNear(TrackingRow? weather, Position p, double metres) {
+    final at = DateTime.tryParse(
+      weather?[WeatherSnapshotsTable.retrievedAt] as String? ?? '',
     );
-    return true;
+    return at != null &&
+        DateTime.now().difference(at) < _weatherInterval &&
+        weather![WeatherSnapshotsTable.latitude] != null &&
+        _metresFrom(weather, p) < metres;
   }
 
-  // Builds a short sentence from the previous and current weather readings.
-  String _weatherChangeText({
-    required double oldTemperature,
-    required int oldWeatherCode,
-    required double newTemperature,
-    required int newWeatherCode,
-  }) {
-    final oldRounded = oldTemperature.round();
-    final newRounded = newTemperature.round();
-    if (oldRounded != newRounded) {
-      return 'Weather changed from $oldRounded°C to $newRounded°C';
-    }
+  // ---- Small helpers ----
 
-    final oldCondition = OpenMeteoWeatherService.weatherLabel(oldWeatherCode);
-    final newCondition = OpenMeteoWeatherService.weatherLabel(newWeatherCode);
-    return 'Weather changed from $oldCondition to $newCondition';
-  }
-
-  Future<void> _cleanOldSamples(DateTime now) async {
-    final lastCleanupAt = _lastCleanupAt;
-    if (lastCleanupAt != null &&
-        now.difference(lastCleanupAt) < const Duration(hours: 12)) {
-      return;
-    }
-    await _trackingDatabase.deleteLocationSamplesBefore(
-      now.subtract(Duration(days: _retentionDays.clamp(1, 90))),
-    );
-    _lastCleanupAt = now;
-  }
-
-  Future<String> _locationName(double latitude, double longitude) async {
+  // "Indiranagar, Bengaluru" from the phone's address lookup.
+  Future<String> _areaLabel(double latitude, double longitude) async {
     try {
-      final placemarks = await Geocoding()
-          .placemarkFromCoordinates(latitude, longitude)
-          .timeout(const Duration(seconds: 4));
-      if (placemarks.isNotEmpty) {
-        final place = placemarks.first;
-        final areaParts = <String>{
-          if (place.subLocality?.trim().isNotEmpty == true)
-            place.subLocality!.trim(),
-          if (place.locality?.trim().isNotEmpty == true) place.locality!.trim(),
-        };
-        if (areaParts.isNotEmpty) return areaParts.join(', ');
-
-        for (final value in [place.street, place.name]) {
-          final label = value?.trim() ?? '';
-          if (label.isNotEmpty && !_looksLikeHouseNumber(label)) return label;
-        }
-      }
+      final place =
+          (await Geocoding()
+                  .placemarkFromCoordinates(latitude, longitude)
+                  .timeout(const Duration(seconds: 4)))
+              .firstOrNull;
+      final parts = {
+        for (final part in [place?.subLocality, place?.locality])
+          if (part != null && part.trim().isNotEmpty) part.trim(),
+      };
+      if (parts.isNotEmpty) return parts.join(', ');
+      final street = place?.street?.trim() ?? '';
+      if (street.isNotEmpty && !_isHouseNumber(street)) return street;
     } catch (_) {
-      // A coordinate label below keeps place recognition functional offline.
+      // Offline: use the coordinates.
     }
     return '${latitude.toStringAsFixed(4)}, ${longitude.toStringAsFixed(4)}';
   }
 
   String _placeLabel(TrackingRow? place) {
-    final name = place?[PlacesTable.nameColumn] as String?;
-    if (name != null &&
-        name.trim().isNotEmpty &&
-        !_looksLikeHouseNumber(name.trim())) {
-      return name.trim();
+    final name = (place?[PlacesTable.nameColumn] as String? ?? '').trim();
+    return name.isEmpty || _isHouseNumber(name) ? 'this place' : name;
+  }
+
+  bool _isHouseNumber(String text) => RegExp(r'^\d+[A-Za-z]?$').hasMatch(text);
+
+  double _metres(double latitude, double longitude, Position p) =>
+      Geolocator.distanceBetween(latitude, longitude, p.latitude, p.longitude);
+
+  double _metresFrom(TrackingRow row, Position p) => _metres(
+    (row['latitude']! as num).toDouble(),
+    (row['longitude']! as num).toDouble(),
+    p,
+  );
+
+  // ---- Photo prompt for a new place ----
+
+  // When the user allows it, a new place that has reviews on Google gets one
+  // "add a photo" notification.
+  Future<void> _showNewPlacePrompt(
+    int visitId,
+    int timelineId,
+    String date,
+    Position p,
+  ) async {
+    try {
+      if (!await _canPrompt(visitId)) return;
+      final venue = await const ReviewedVenueService().lookup(
+        latitude: p.latitude,
+        longitude: p.longitude,
+        accuracyMetres: p.accuracy,
+      );
+      if (venue == null || !await _canPrompt(visitId)) return;
+      final firstTime = await _settings.addSettingIfAbsent(
+        'reviewed_venue_prompt_${venue.userId}_${venue.placeId}',
+        'true',
+      );
+      if (!firstTime) return;
+      final promptId = await _tracking.addMemoryPrompt(
+        visitId: visitId,
+        timelineItemId: timelineId,
+        createdAt: p.timestamp,
+      );
+      if (promptId == 0) return;
+      await _notifications.showNewPlacePrompt(
+        visitId: visitId,
+        userId: venue.userId,
+        dateKey: date,
+        timelineItemId: timelineId,
+      );
+      await _tracking.updateMemoryPromptStatus(
+        promptId,
+        status: 'shown',
+        shownAt: DateTime.now(),
+      );
+    } catch (error) {
+      _log('Photo prompt failed', error);
     }
-    return 'this place';
   }
 
-  bool _looksLikeHouseNumber(String label) {
-    return RegExp(r'^\d+[A-Za-z]?$').hasMatch(label);
+  Future<bool> _canPrompt(int visitId) async {
+    final notifications = await _settings.getSetting('notifications_enabled');
+    final prompts = await _settings.getSetting(
+      DiarySettingsKeys.reviewedVenuePrompts,
+    );
+    return _positions != null &&
+        _visit?[VisitsTable.id] == visitId &&
+        notifications == 'true' &&
+        prompts == 'true';
   }
 
-  String _activityForSpeed(double speedMetresSecond) {
-    if (speedMetresSecond < 0.5) return 'stationary';
-    if (speedMetresSecond < 2.2) return 'walking';
-    if (speedMetresSecond < 6.5) return 'cycling';
-    return 'moving';
-  }
-
-  int _activityConfidence(double accuracyMetres) {
-    if (accuracyMetres <= 20) return 90;
-    if (accuracyMetres <= 60) return 70;
-    if (accuracyMetres <= 120) return 50;
-    return 25;
-  }
+  void _log(String message, [Object? error]) =>
+      unawaited(DiagnosticLogService.record('tracking', message, error: error));
 
   BackgroundTrackingStatus _emit(BackgroundTrackingStatus status) {
     if (currentStatus == status) return status;
     currentStatus = status;
-    unawaited(
-      DiagnosticLogService.record('tracking', 'Status changed to $status'),
-    );
+    _log('Status changed to ${status.name}');
     onStatusChanged?.call(status);
     return status;
   }
 }
 
-class _LocationPoint {
-  const _LocationPoint({
-    required this.latitude,
-    required this.longitude,
-    required this.recordedAt,
-  });
-
-  final double latitude;
-  final double longitude;
-  final DateTime recordedAt;
-}
-
-class _StayCandidate {
-  _StayCandidate({
-    required this.startedAt,
-    required this.latitude,
-    required this.longitude,
-  });
-
-  factory _StayCandidate.fromPoint(_LocationPoint point) {
-    return _StayCandidate(
-      startedAt: point.recordedAt,
-      latitude: point.latitude,
-      longitude: point.longitude,
-    );
-  }
+// A possible stay: the average of the readings since the user stopped.
+class _Stay {
+  _Stay(Position p)
+    : startedAt = p.timestamp.toUtc(),
+      latitude = p.latitude,
+      longitude = p.longitude;
 
   final DateTime startedAt;
   double latitude;
   double longitude;
-  int sampleCount = 1;
+  int count = 1;
 
-  double get confidence => (0.55 + sampleCount * 0.08).clamp(0.55, 0.95);
+  double get confidence => (0.55 + count * 0.08).clamp(0.55, 0.95);
 
-  void include(_LocationPoint point) {
-    latitude = (latitude * sampleCount + point.latitude) / (sampleCount + 1);
-    longitude = (longitude * sampleCount + point.longitude) / (sampleCount + 1);
-    sampleCount += 1;
+  void add(Position p) {
+    latitude = (latitude * count + p.latitude) / (count + 1);
+    longitude = (longitude * count + p.longitude) / (count + 1);
+    count++;
   }
 }

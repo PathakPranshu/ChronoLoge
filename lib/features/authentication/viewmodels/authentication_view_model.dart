@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
+import '../../../core/database/account_storage.dart';
 import '../models/auth_mode.dart';
 import '../models/authentication_state.dart';
 import '../../security/app_lock_providers.dart';
@@ -149,6 +150,23 @@ class AuthenticationViewModel extends Notifier<AuthenticationState> {
     }
   }
 
+  /// Emails a password reset link. Returns an error message, or null once
+  /// sent. Firebase doesn't reveal whether an account exists for [email].
+  Future<String?> sendPasswordReset(String email) async {
+    final address = email.trim();
+    if (!address.contains('@') || !address.contains('.')) {
+      return 'Enter a valid email address.';
+    }
+    try {
+      await _auth.sendPasswordResetEmail(email: address);
+      return null;
+    } on FirebaseAuthException catch (error) {
+      return _firebaseErrorMessage(error);
+    } catch (_) {
+      return 'The reset email could not be sent. Please try again.';
+    }
+  }
+
   /// Whether the user can sign in with an email and password, as opposed to
   /// only with Google.
   bool get hasPassword =>
@@ -192,11 +210,12 @@ class AuthenticationViewModel extends Notifier<AuthenticationState> {
     });
   }
 
-  /// Deletes the cloud backups and the Firebase account, then clears this
-  /// device's sign-in state like [signOut]. The diary on this phone stays.
+  /// Deletes the cloud backups and the Firebase account, then erases the
+  /// account's diary from this phone and clears its sign-in state.
   Future<bool> deleteAccount({
     String? password,
     required Future<void> Function() deleteCloudBackups,
+    required Future<void> Function() eraseThisPhone,
   }) async {
     final userId = _auth.currentUser?.uid;
     final deleted = await _runAccountAction(() async {
@@ -205,6 +224,10 @@ class AuthenticationViewModel extends Notifier<AuthenticationState> {
       await user.delete();
     });
     if (!deleted) return false;
+    // The account is gone either way; a leftover file isn't worth an error.
+    try {
+      await eraseThisPhone();
+    } catch (_) {}
     await _clearLocalSession(userId);
     state = const AuthenticationState();
     return true;
@@ -308,6 +331,9 @@ class AuthenticationViewModel extends Notifier<AuthenticationState> {
       }
     }
     ref.read(appLockSessionProvider.notifier).lock();
+    // The diary stays on the phone, locked to this account; the background
+    // worker stops opening it until someone signs in again.
+    await AccountStorage.setActive(null);
   }
 
   Future<bool> _runAuthAction(Future<UserCredential> Function() action) async {

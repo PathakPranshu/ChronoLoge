@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/database/database_providers.dart';
 import '../viewmodels/voice_memo_view_model.dart';
 import '../../../core/themes/app_tokens.dart';
 
@@ -18,24 +20,26 @@ Future<String?> showVoiceMemoDialog(
 }
 
 // Owns the recorder view model for as long as the popup is open.
-class _VoiceMemoDialog extends StatefulWidget {
+class _VoiceMemoDialog extends ConsumerStatefulWidget {
   const _VoiceMemoDialog({required this.dateKey});
 
   final String dateKey;
 
   @override
-  State<_VoiceMemoDialog> createState() => _VoiceMemoDialogState();
+  ConsumerState<_VoiceMemoDialog> createState() => _VoiceMemoDialogState();
 }
 
-class _VoiceMemoDialogState extends State<_VoiceMemoDialog> {
+class _VoiceMemoDialogState extends ConsumerState<_VoiceMemoDialog> {
   late final VoiceMemoViewModel _viewModel;
   bool _isClosing = false;
 
   @override
   void initState() {
     super.initState();
-    _viewModel = VoiceMemoViewModel(dateKey: widget.dateKey)
-      ..addListener(_onChanged);
+    _viewModel = VoiceMemoViewModel(
+      dateKey: widget.dateKey,
+      account: ref.read(accountProvider)!,
+    )..addListener(_onChanged);
   }
 
   @override

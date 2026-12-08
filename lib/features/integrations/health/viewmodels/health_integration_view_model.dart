@@ -45,6 +45,7 @@ class HealthIntegrationViewModel extends AsyncNotifier<HealthIntegrationState> {
 
   @override
   Future<HealthIntegrationState> build() async {
+    ref.watch(accountProvider); // Re-check for the new account's settings.
     final settings = await ref.read(settingsViewModelProvider.future);
     if (!settings.healthIntegrationEnabled) {
       return const HealthIntegrationState.disabled();

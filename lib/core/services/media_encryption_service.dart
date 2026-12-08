@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -9,19 +10,21 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../database/account_storage.dart';
 import '../utils/file_helpers.dart';
 
-/// Encrypts diary files and creates short-lived clear copies for playback.
+/// Encrypts one account's diary files and creates short-lived clear copies for
+/// playback.
 class MediaEncryptionService {
-  MediaEncryptionService({FlutterSecureStorage? storage})
+  MediaEncryptionService(this._account, {FlutterSecureStorage? storage})
     : _storage = storage ?? const FlutterSecureStorage();
 
-  static const _storageKey = 'chronologe_media_key_v1';
+  final AccountStorage _account;
+  String get _storageKey => _account.mediaKeyName;
   static const _keyLengthBytes = 32;
   static const _fileHeader = <int>[0x43, 0x4c, 0x4d, 0x31]; // CLM1
 
   final FlutterSecureStorage _storage;
-  final AesGcm _algorithm = AesGcm.with256bits();
   final Random _random = Random.secure();
   Future<SecretKey>? _keyFuture;
   Future<void>? _playbackCleanup;
@@ -33,14 +36,9 @@ class MediaEncryptionService {
     bool forSnippet = false,
   }) async* {
     if (images.isEmpty) return;
-    final documents = await getApplicationDocumentsDirectory();
+    final imagesFolder = await _account.folder('diary_images');
     final directory = Directory(
-      path.join(
-        documents.path,
-        'diary_images',
-        dateKey,
-        forSnippet ? 'snippets' : null,
-      ),
+      path.join(imagesFolder.path, dateKey, forSnippet ? 'snippets' : null),
     );
     await directory.create(recursive: true);
 
@@ -67,16 +65,47 @@ class MediaEncryptionService {
     final file = File(filePath);
     if (!await file.exists() || await _hasEncryptedHeader(file)) return;
 
-    final clearBytes = await file.readAsBytes();
-    final secretBox = await _algorithm.encrypt(
-      clearBytes,
-      secretKey: await _getOrCreateKey(),
+    final key = await (await _getOrCreateKey()).extractBytes();
+    await _encryptInBackground(filePath, key);
+  }
+
+  // AES here is plain Dart, so it runs on a background isolate: on the UI
+  // thread a photo would freeze the screen for a noticeable moment. These are
+  // static so the closures carry only the path and key.
+  static Future<void> _encryptInBackground(String filePath, List<int> key) =>
+      Isolate.run(() => _encryptFile(filePath, key));
+
+  static Future<Uint8List> _decryptInBackground(
+    String filePath,
+    List<int> key,
+  ) => Isolate.run(() => _decryptFile(filePath, key));
+
+  static Future<void> _encryptFile(String filePath, List<int> key) async {
+    final file = File(filePath);
+    final algorithm = AesGcm.with256bits();
+    final box = await algorithm.encrypt(
+      await file.readAsBytes(),
+      secretKey: SecretKey(key),
     );
-    final encryptedBytes = Uint8List.fromList([
-      ..._fileHeader,
-      ...secretBox.concatenation(),
-    ]);
-    await file.writeAsBytes(encryptedBytes, flush: true);
+    final encrypted = BytesBuilder(copy: false)
+      ..add(_fileHeader)
+      ..add(box.nonce)
+      ..add(box.cipherText)
+      ..add(box.mac.bytes);
+    await file.writeAsBytes(encrypted.takeBytes(), flush: true);
+  }
+
+  static Future<Uint8List> _decryptFile(String filePath, List<int> key) async {
+    final stored = await File(filePath).readAsBytes();
+    if (!_startsWithHeader(stored)) return stored;
+    final algorithm = AesGcm.with256bits();
+    final box = SecretBox.fromConcatenation(
+      Uint8List.sublistView(stored, _fileHeader.length),
+      nonceLength: algorithm.nonceLength,
+      macLength: algorithm.macAlgorithm.macLength,
+    );
+    final clear = await algorithm.decrypt(box, secretKey: SecretKey(key));
+    return clear is Uint8List ? clear : Uint8List.fromList(clear);
   }
 
   // Encrypts each existing file in a collection for plaintext migration.
@@ -88,17 +117,8 @@ class MediaEncryptionService {
 
   // Returns clear media bytes without writing them back to persistent storage.
   Future<Uint8List> decryptBytes(String filePath) async {
-    final storedBytes = await File(filePath).readAsBytes();
-    if (!_startsWithHeader(storedBytes)) return storedBytes;
-
-    final secretBox = SecretBox.fromConcatenation(
-      storedBytes.sublist(_fileHeader.length),
-      nonceLength: _algorithm.nonceLength,
-      macLength: _algorithm.macAlgorithm.macLength,
-    );
-    return Uint8List.fromList(
-      await _algorithm.decrypt(secretBox, secretKey: await _getOrCreateKey()),
-    );
+    final key = await (await _getOrCreateKey()).extractBytes();
+    return _decryptInBackground(filePath, key);
   }
 
   // Returns the media key for the signed-in user's cloud backup.
@@ -189,7 +209,7 @@ class MediaEncryptionService {
     }
   }
 
-  bool _startsWithHeader(List<int> bytes) {
+  static bool _startsWithHeader(List<int> bytes) {
     if (bytes.length < _fileHeader.length) return false;
     for (var index = 0; index < _fileHeader.length; index++) {
       if (bytes[index] != _fileHeader[index]) return false;

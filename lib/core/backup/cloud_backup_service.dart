@@ -225,9 +225,10 @@ class CloudBackupService {
     final databaseDownload = File(
       path.join(temporaryDirectory.path, 'chronologe_restore_$backupId.db'),
     );
-    final documentsDirectory = await getApplicationDocumentsDirectory();
+    // Restored media belongs to the signed-in account, like its diary.
+    final restoredMedia = await appDatabase.account.folder('restored_media');
     final restoredMediaDirectory = Directory(
-      path.join(documentsDirectory.path, 'restored_media', backupId),
+      path.join(restoredMedia.path, backupId),
     );
     await restoredMediaDirectory.create(recursive: true);
     final restoredPaths = <String, String>{};

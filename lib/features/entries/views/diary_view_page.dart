@@ -2,13 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/models/timeline_entry.dart';
-import '../../../core/services/neighbourhood.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
 import '../../../core/widgets/day_route_map.dart';
 import '../../../core/widgets/journal_cover.dart';
 import '../../../core/widgets/journal_event_card.dart';
 import '../../today/views/today_page.dart';
+import '../../tracking/views/trip_report_page.dart';
 import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
 import '../viewmodels/diary_view_model.dart';
@@ -140,9 +140,6 @@ class _DiaryTimeline extends ConsumerWidget {
         }
 
         final entries = groupTimeline(state.timelineItems);
-        final photoIndexes = Neighbourhood.photoIndexes(
-          entries.map((entry) => entry.neighbourhood),
-        );
         final use24Hour = timeFormat == TimeFormat.hour24;
         return RefreshIndicator(
           onRefresh: () =>
@@ -181,7 +178,6 @@ class _DiaryTimeline extends ConsumerWidget {
                   ),
                 );
               }
-              final showPhoto = photoIndexes.contains(index - 1);
               final isLast = index == entries.length;
               switch (entries[index - 1]) {
                 case StayEntry(:final head?, :final updates, :final merged):
@@ -191,18 +187,31 @@ class _DiaryTimeline extends ConsumerWidget {
                     updates: updates,
                     merged: merged,
                     use24Hour: use24Hour,
-                    showPhoto: showPhoto,
                     isLast: isLast,
                     onEdit: () => showTimelineItemEditor(context, ref, head),
                     onEditUpdate: (item) =>
                         showTimelineItemEditor(context, ref, item),
+                  );
+                case TripEntry trip:
+                  return TripCard(
+                    key: ValueKey('trip-${trip.items.first.id}'),
+                    trip: trip,
+                    use24Hour: use24Hour,
+                    isLast: isLast,
+                    onEditItem: (item) =>
+                        showTimelineItemEditor(context, ref, item),
+                    onOpen: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            TripReportPage(trip: trip, use24Hour: use24Hour),
+                      ),
+                    ),
                   );
                 case StayEntry stay:
                   return StayCard(
                     key: ValueKey('stay-${stay.items.first.id}'),
                     stay: stay,
                     use24Hour: use24Hour,
-                    showPhoto: showPhoto,
                     isLast: isLast,
                     onEditItem: (item) =>
                         showTimelineItemEditor(context, ref, item),
@@ -212,7 +221,6 @@ class _DiaryTimeline extends ConsumerWidget {
                     key: ValueKey(item.id),
                     item: item,
                     use24Hour: use24Hour,
-                    showPhoto: showPhoto,
                     isLast: isLast,
                     onEdit: item.source.startsWith('health:')
                         ? null

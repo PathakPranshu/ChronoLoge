@@ -13,6 +13,7 @@ import '../../entries/viewmodels/trash_view_model.dart';
 import '../../entries/views/trash_page.dart';
 import '../../integrations/health/viewmodels/health_integration_view_model.dart';
 import '../../notifications/viewmodels/notification_view_model.dart';
+import '../../places/views/saved_places_settings.dart';
 import '../../security/views/app_lock_settings_card.dart';
 import '../../tracking/viewmodels/background_tracking_controller.dart';
 import '../models/app_settings.dart';
@@ -118,6 +119,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             : 'Tracking paused',
                         icon: Icons.auto_awesome_outlined,
                         page: const _AutomaticDiarySettings(),
+                      ),
+                      const _SettingsNavRow(
+                        title: 'Saved places',
+                        detail: 'Home, work, school and your own places',
+                        icon: Icons.bookmark_border_rounded,
+                        page: SavedPlacesSettings(),
                       ),
                       _SettingsNavRow(
                         title: 'Notifications',
@@ -531,8 +538,8 @@ class _AutomaticDiarySettings extends ConsumerWidget {
             title: const Text('Neighbourhoods'),
             subtitle: const Text(
               'Name the places you stop at, like shops, cafés, schools and '
-              'landmarks. Stop coordinates are shared with Google Maps for the '
-              'name and with Wikimedia for public details and photos.',
+              'landmarks, and spot flights and train journeys. Stop '
+              'coordinates are shared with Google Maps to find them.',
             ),
             value: settings.landmarkRecognitionEnabled,
             onChanged: (enabled) => ref
@@ -542,6 +549,7 @@ class _AutomaticDiarySettings extends ConsumerWidget {
         ),
         Card(
           child: SwitchListTile.adaptive(
+            secondary: const Icon(Icons.auto_awesome_outlined),
             title: const Text('Automatic AI summaries'),
             subtitle: const Text(
               'After midnight, send the completed day’s timeline to Gemini for a draft. '
@@ -693,7 +701,7 @@ class _StorageSettings extends ConsumerWidget {
   }
 }
 
-// Shows location status and Android's battery restriction state.
+// Location status, then Android's battery restriction state in its own card.
 class _BackgroundLocationCard extends ConsumerStatefulWidget {
   const _BackgroundLocationCard();
 
@@ -744,83 +752,85 @@ class _BackgroundLocationCardState
       ),
     );
 
-    return Card(
-      child: Column(
-        children: [
-          SwitchListTile.adaptive(
-            title: const Text('Background location'),
-            subtitle: Text(trackingStatus.label),
-            value: trackingEnabled,
-            onChanged: (value) => ref
-                .read(settingsViewModelProvider.notifier)
-                .setAutomaticTrackingEnabled(value),
-          ),
-          FutureBuilder<AndroidBackgroundHealth>(
-            future: _backgroundHealth,
-            builder: (context, snapshot) {
-              final health = snapshot.data;
-              if (health == null || !health.isSupported) {
-                return const SizedBox.shrink();
-              }
-              return Column(
-                children: [
-                  const Divider(height: 1),
-                  ListTile(
-                    leading: Icon(
-                      health.needsAttention
-                          ? Icons.battery_alert_outlined
-                          : Icons.battery_saver_outlined,
-                    ),
-                    title: const Text('Background battery access'),
-                    subtitle: Text(
-                      health.needsAttention
-                          ? '${health.label}. Open app settings, choose '
-                                'Battery, then select Unrestricted.'
-                          : health.label,
-                    ),
-                    trailing: health.needsAttention
-                        ? const Icon(Icons.chevron_right_rounded)
-                        : const Icon(Icons.check_circle_outline_rounded),
-                    onTap: health.needsAttention
-                        ? AndroidBackgroundHealthService.openAppBatterySettings
-                        : null,
-                  ),
-                ],
-              );
-            },
-          ),
-          if (trackingEnabled &&
-              trackingStatus != BackgroundTrackingStatus.starting &&
-              (!trackingStatus.isRecording ||
-                  trackingStatus.wantsAlwaysPermission))
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                0,
-                AppSpacing.lg,
-                AppSpacing.md,
+    return Column(
+      children: [
+        Card(
+          child: Column(
+            children: [
+              SwitchListTile.adaptive(
+                secondary: const Icon(Icons.my_location_outlined),
+                title: const Text('Background location'),
+                subtitle: Text(trackingStatus.label),
+                value: trackingEnabled,
+                onChanged: (value) => ref
+                    .read(settingsViewModelProvider.notifier)
+                    .setAutomaticTrackingEnabled(value),
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => ref
-                        .read(backgroundTrackingControllerProvider.notifier)
-                        .openSettings(),
-                    child: const Text('Open settings'),
+              if (trackingEnabled &&
+                  trackingStatus != BackgroundTrackingStatus.starting &&
+                  (!trackingStatus.isRecording ||
+                      trackingStatus.wantsAlwaysPermission))
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    0,
+                    AppSpacing.lg,
+                    AppSpacing.md,
                   ),
-                  const SizedBox(width: AppSpacing.sm),
-                  FilledButton.tonal(
-                    onPressed: () => ref
-                        .read(backgroundTrackingControllerProvider.notifier)
-                        .retry(),
-                    child: const Text('Retry'),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: () => ref
+                            .read(backgroundTrackingControllerProvider.notifier)
+                            .openSettings(),
+                        child: const Text('Open settings'),
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      FilledButton.tonal(
+                        onPressed: () => ref
+                            .read(backgroundTrackingControllerProvider.notifier)
+                            .retry(),
+                        child: const Text('Retry'),
+                      ),
+                    ],
                   ),
-                ],
+                ),
+            ],
+          ),
+        ),
+        FutureBuilder<AndroidBackgroundHealth>(
+          future: _backgroundHealth,
+          builder: (context, snapshot) {
+            final health = snapshot.data;
+            if (health == null || !health.isSupported) {
+              return const SizedBox.shrink();
+            }
+            return Card(
+              child: ListTile(
+                leading: Icon(
+                  health.needsAttention
+                      ? Icons.battery_alert_outlined
+                      : Icons.battery_saver_outlined,
+                ),
+                title: const Text('Background battery access'),
+                subtitle: Text(
+                  health.needsAttention
+                      ? '${health.label}. Open app settings, choose '
+                            'Battery, then select Unrestricted.'
+                      : health.label,
+                ),
+                trailing: health.needsAttention
+                    ? const Icon(Icons.chevron_right_rounded)
+                    : const Icon(Icons.check_circle_outline_rounded),
+                onTap: health.needsAttention
+                    ? AndroidBackgroundHealthService.openAppBatterySettings
+                    : null,
               ),
-            ),
-        ],
-      ),
+            );
+          },
+        ),
+      ],
     );
   }
 }

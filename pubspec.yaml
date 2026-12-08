@@ -48,6 +48,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/branding/chronologe_logo.png
     - assets/map/natural_earth_land.json
     - assets/fonts/spectral-OFL.txt
     - assets/fonts/courierprime-OFL.txt

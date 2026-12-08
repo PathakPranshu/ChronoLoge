@@ -130,7 +130,7 @@ class _LocationAccessPageState extends State<LocationAccessPage> {
                     textAlign: TextAlign.center,
                     style: theme.textTheme.headlineMedium,
                   ),
-                  const SizedBox(height: AppSpacing.md),
+                  const SizedBox(height: AppSpacing.lg),
                   const Text(
                     'ChronoLoge uses background location to record places you visit and add local weather to your timeline, even when you’re not using the app.',
                     textAlign: TextAlign.center,
@@ -145,7 +145,7 @@ class _LocationAccessPageState extends State<LocationAccessPage> {
                       style: theme.textTheme.bodyMedium,
                     ),
                   ],
-                  const SizedBox(height: AppSpacing.md),
+                  const SizedBox(height: AppSpacing.lg),
                   const Text(
                     'You can change this later under Settings → Automatic diary.',
                     textAlign: TextAlign.center,
@@ -158,12 +158,12 @@ class _LocationAccessPageState extends State<LocationAccessPage> {
                       style: TextStyle(color: theme.colorScheme.error),
                     ),
                   ],
-                  const SizedBox(height: AppSpacing.xxl),
+                  const SizedBox(height: AppSpacing.xxxl),
                   if (_busy) ...[
                     const LinearProgressIndicator(),
-                    const SizedBox(height: AppSpacing.md),
+                    const SizedBox(height: AppSpacing.lg),
                   ],
-                  if (supportsLocation)
+                  if (supportsLocation) ...[
                     FilledButton.icon(
                       onPressed: _busy ? null : _enableLocation,
                       icon: const Icon(Icons.settings_outlined),
@@ -173,6 +173,8 @@ class _LocationAccessPageState extends State<LocationAccessPage> {
                             : 'Enable location',
                       ),
                     ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
                   OutlinedButton(
                     onPressed: _busy ? null : _continueManually,
                     child: const Text('Use manual diary'),

@@ -77,6 +77,7 @@ void main() {
     });
 
     await tester.pumpWidget(_testApp(choices));
+    await tester.ensureVisible(find.text('Use manual diary'));
     await tester.tap(find.text('Use manual diary'));
     await tester.pumpAndSettle();
     expect(choices, [false]);

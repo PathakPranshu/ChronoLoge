@@ -89,7 +89,17 @@ class _MoodPickerState extends State<MoodPicker> {
             controller.open();
           }
         },
-        icon: Text(selectedEmoji ?? '🙂', style: const TextStyle(fontSize: 22)),
+        // Same 24 px square as the icons on the buttons beside it, so the
+        // button stays a circle; emoji text is taller than its font size.
+        icon: SizedBox.square(
+          dimension: 24,
+          child: FittedBox(
+            child: Text(
+              selectedEmoji ?? '🙂',
+              style: const TextStyle(fontSize: 22, height: 1),
+            ),
+          ),
+        ),
       ),
     );
   }
