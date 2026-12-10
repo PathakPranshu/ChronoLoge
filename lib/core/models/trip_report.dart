@@ -26,6 +26,8 @@ class TripReport {
     List<TrackingRow> samples, {
     required DateTime start,
     required DateTime end,
+    LatLng? from,
+    LatLng? to,
     double fallbackMetres = 0,
   }) {
     final usable = [
@@ -50,6 +52,24 @@ class TripReport {
       stretches.add((from: from, to: to, kmh: kmh));
       seconds.add(gap.inSeconds);
       if (kmh < slowKmh) slow += gap;
+    }
+    // The walk from the place to the first reading, and from the last
+    // reading to where the user stopped.
+    if (usable.isNotEmpty && metres > 0) {
+      if (from != null) {
+        metres += const Distance().as(
+          LengthUnit.Meter,
+          from,
+          _point(usable.first),
+        );
+      }
+      if (to != null) {
+        metres += const Distance().as(
+          LengthUnit.Meter,
+          _point(usable.last),
+          to,
+        );
+      }
     }
     // Top speed over at least 30 seconds, as a few seconds of GPS wobble
     // can look like a burst of speed.

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { findTransitStops, parsePoints, stopAt } = require("./transit-stops");
+const { airportNameAt, findTransitStops, parsePoints, stopAt } = require("./transit-stops");
 
 const point = { latitude: 13.1986, longitude: 77.7066 };
 
@@ -17,6 +17,7 @@ test("an airport counts within 3 km, a station only within 400 m", () => {
   assert.equal(stopAt(point, [place(350, ["train_station", "transit_station"])]), "station");
   assert.equal(stopAt(point, [place(900, ["train_station"])]), null);
   assert.equal(stopAt(point, [place(4000, ["airport"])]), null);
+  assert.equal(stopAt(point, [place(1600, ["international_airport", "airport"])]), "airport");
   assert.equal(stopAt(point, []), null);
 });
 
@@ -39,16 +40,49 @@ test("accepts 1 to 6 valid points only", () => {
   assert.equal(parsePoints({}), null);
 });
 
-test("asks Google once per point and keeps the order", async () => {
-  const replies = [[place(200, ["airport"])], [], [place(100, ["train_station"])]];
-  let calls = 0;
-  const stops = await findTransitStops({
-    points: [point, point, point],
+test("keeps the order and names airports from a popularity search", async () => {
+  const north = (metres) => ({ latitude: point.latitude + metres / 111195, longitude: point.longitude });
+  const points = [point, north(50000), north(100000)];
+  const replies = new Map([
+    [points[0].latitude, [place(200, ["airport"])]],
+    [points[1].latitude, []],
+    [points[2].latitude, [{ ...place(100, ["train_station"]), location: north(100100) }]],
+  ]);
+  const popular = [{
+    ...place(150, ["airport"]),
+    displayName: { text: "Kempegowda International Airport" },
+    userRatingCount: 120000,
+  }];
+  const asked = [];
+  const { stops, airports } = await findTransitStops({
+    points,
     key: "test",
     request: async (_url, options) => {
-      assert.match(options.headers["X-Goog-FieldMask"], /places.types/);
-      return { ok: true, json: async () => ({ places: replies[calls++] }) };
+      const body = JSON.parse(options.body);
+      asked.push(body.rankPreference);
+      const places = body.rankPreference === "POPULARITY"
+        ? popular
+        : replies.get(body.locationRestriction.circle.center.latitude);
+      return { ok: true, json: async () => ({ places }) };
     },
   });
   assert.deepEqual(stops, ["airport", null, "station"]);
+  assert.deepEqual(airports, ["Kempegowda International Airport", null, null]);
+  // Only the airport point needs the second, popularity search.
+  assert.equal(asked.filter((rank) => rank === "POPULARITY").length, 1);
+});
+
+test("names the airport within 3 km, not a business near it", () => {
+  const airport = { ...place(1600, ["airport"]), displayName: { text: "Chennai International Airport" } };
+  const agency = { ...place(30, ["travel_agency", "airport"]), displayName: { text: "Speedwings Services" } };
+  assert.equal(airportNameAt(point, [agency, airport]), "Chennai International Airport");
+  assert.equal(airportNameAt(point, [agency]), null);
+  const desk = { ...place(20, ["airport"]), displayName: { text: "Information Desk" }, userRatingCount: 40 };
+  const international = {
+    ...place(1600, ["international_airport", "airport"]),
+    displayName: { text: "Chennai International Airport" },
+    userRatingCount: 90000,
+  };
+  assert.equal(airportNameAt(point, [desk, international]), "Chennai International Airport");
+  assert.equal(airportNameAt(point, [{ ...airport, ...place(4000, ["airport"]) }]), null);
 });

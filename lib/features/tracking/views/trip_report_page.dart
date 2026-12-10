@@ -38,6 +38,8 @@ class _TripReportPageState extends ConsumerState<TripReportPage> {
           samples,
           start: _start,
           end: _end,
+          from: widget.trip.from?.position,
+          to: widget.trip.to?.position,
           fallbackMetres: widget.trip.metres,
         ),
       );

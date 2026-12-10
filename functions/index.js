@@ -202,9 +202,9 @@ exports.findTransitStops = onCall({
     throw new HttpsError("resource-exhausted", "Today's trip check limit has been reached.");
   }
   try {
-    const stops = await findTransitStops({ points, key: placesKey.value() });
+    const { stops, airports } = await findTransitStops({ points, key: placesKey.value() });
     console.info(`Transit stops: ${stops.map((stop) => stop ?? "none").join(", ")}`);
-    return { stops };
+    return { stops, airports };
   } catch (_) {
     throw new HttpsError("unavailable", "Trip checks are temporarily unavailable.");
   }

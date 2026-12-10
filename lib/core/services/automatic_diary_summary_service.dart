@@ -13,6 +13,7 @@ import '../database/settings_database.dart';
 import '../notifications/notification_service.dart';
 import '../utils/display_helpers.dart';
 import 'diagnostic_log_service.dart';
+import 'neighbourhood.dart';
 import 'place_namer.dart';
 
 final automaticDiarySummaryServiceProvider = Provider((ref) {
@@ -151,11 +152,7 @@ class AutomaticDiarySummaryService {
     if (!await hasConsent()) return null;
     await _placeNamer.nameUnnamedStops(date);
     final timeline = await _diary.getTimelineItems(date);
-    final events = timeline
-        .expand(_summaryEvents)
-        .where((item) => item.isNotEmpty)
-        .take(120)
-        .toList();
+    final events = pickSummaryEvents(timeline.expand(_summaryEvents));
     if (events.isEmpty) return null;
     final interests = _newsTopics(
       await _settings.getSetting(DiarySettingsKeys.newsInterests),
@@ -206,6 +203,38 @@ class AutomaticDiarySummaryService {
     }
   }
 
+  /// The events sent for the summary, at most 120. A drive passes a new spot
+  /// every 220 m, so each area passed is kept once in a row, and only the
+  /// first hourly check-in is kept (the rest repeat it). If that is still too
+  /// many, the places passed go, so the end of the day isn't cut off.
+  static List<Map<String, String>> pickSummaryEvents(
+    Iterable<Map<String, String>> all,
+  ) {
+    final events = <Map<String, String>>[];
+    String? lastPassed;
+    var checkedIn = false;
+    for (final event in all) {
+      if (event.isEmpty) continue;
+      final type = event['eventType'];
+      if (type == 'hourly_checkin') {
+        if (checkedIn) continue;
+        checkedIn = true;
+      }
+      if (type == DiaryTimelineItemsTable.locationChangeEvent) {
+        if (event['location'] == lastPassed) continue;
+        lastPassed = event['location'];
+      }
+      events.add(event);
+    }
+    if (events.length > 120) {
+      events.removeWhere(
+        (event) =>
+            event['eventType'] == DiaryTimelineItemsTable.locationChangeEvent,
+      );
+    }
+    return events.take(120).toList();
+  }
+
   // What the user added to an automatic item is sent as its own note event,
   // because the summary skips background updates such as weather changes.
   static Iterable<Map<String, String>> _summaryEvents(DiaryEntryMap row) {
@@ -244,6 +273,21 @@ class AutomaticDiarySummaryService {
         continue;
       }
       event[field] = String.fromCharCodes(value.runes.take(limit));
+    }
+    // What the place is, e.g. Google's "Brewpub with craft beers" or just
+    // "Neighbourhood", so the summary can say more than the place's name.
+    final place = row['neighbourhood'];
+    if (place is Neighbourhood && event.containsKey('location')) {
+      final about = place.description.isNotEmpty
+          ? place.description
+          : switch (place.level) {
+              NeighbourhoodLevel.neighbourhood => 'Neighbourhood',
+              NeighbourhoodLevel.city => 'City',
+              _ => '',
+            };
+      if (about.isNotEmpty) {
+        event['about'] = String.fromCharCodes(about.runes.take(300));
+      }
     }
     if (event.isEmpty || time == null) return event;
     return {

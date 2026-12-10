@@ -39,10 +39,8 @@ void main() {
     await tester.tap(find.text('Generate draft'));
     await tester.pump();
     expect(find.text('Generating…'), findsOneWidget);
-    final saveButton = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == 'Save entry',
-    );
-    expect(tester.widget<IconButton>(saveButton).onPressed, isNull);
+    final saveButton = find.widgetWithText(FilledButton, 'Save');
+    expect(tester.widget<FilledButton>(saveButton).onPressed, isNull);
 
     viewModel.result.complete((
       title: 'Museum afternoon',

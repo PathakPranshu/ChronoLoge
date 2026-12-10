@@ -83,15 +83,19 @@ class PlaceNamer {
     }
   }
 
-  /// 'airport', 'station' or null for each point, or an empty list when
-  /// the check can't run (setting off, signed out or offline).
-  Future<List<String?>> transitStops(List<TripPoint> points) async {
+  /// 'airport', 'station' or null for each point, and the airport's name
+  /// where there is one. Empty lists when the check can't run (setting off,
+  /// signed out or offline).
+  Future<({List<String?> stops, List<String?> airports})> transitStops(
+    List<TripPoint> points,
+  ) async {
+    const none = (stops: <String?>[], airports: <String?>[]);
     if (!await isEnabled() || FirebaseAuth.instance.currentUser == null) {
       await DiagnosticLogService.record(
         'tracking',
         'Transit stop check skipped: Neighbourhoods off or signed out',
       );
-      return const [];
+      return none;
     }
     try {
       final result = await FirebaseFunctions.instanceFor(region: 'asia-south1')
@@ -105,14 +109,22 @@ class PlaceNamer {
                 {'latitude': point.latitude, 'longitude': point.longitude},
             ],
           });
-      return [for (final stop in result.data['stops'] as List) stop as String?];
+      final stops = [for (final stop in result.data['stops'] as List) stop];
+      final airports = result.data['airports'] as List? ?? const [];
+      return (
+        stops: stops.cast<String?>(),
+        airports: [
+          for (var i = 0; i < stops.length; i++)
+            i < airports.length ? airports[i] as String? : null,
+        ],
+      );
     } catch (error) {
       await DiagnosticLogService.record(
         'tracking',
         'Transit stop check failed',
         error: error,
       );
-      return const [];
+      return none;
     }
   }
 

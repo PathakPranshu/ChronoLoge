@@ -142,6 +142,27 @@ void main() {
     expect(trip.metres, greaterThan(300000));
   });
 
+  test('weather right after leaving stays inside the trip', () {
+    final entries = groupTimeline([
+      _item('departure', visitId: 7, position: _whiteHouse),
+      _item('weather', visitId: 7, position: _whiteHouse),
+      _item('location_change', visitId: null, position: const LatLng(39, -77)),
+      _item('arrival', visitId: 8, position: const LatLng(40, -77)),
+    ]);
+    expect(_shape(entries), ['departure', 'trip(2)', 'arrival']);
+    expect((entries[1] as TripEntry).from?.eventType, 'departure');
+    // Leaving with no move after it keeps the weather card on its own.
+    expect(
+      _shape(
+        groupTimeline([
+          _item('departure', position: _whiteHouse),
+          _item('weather', position: _whiteHouse),
+        ]),
+      ),
+      ['departure', 'weather'],
+    );
+  });
+
   test('two location updates in a row are a trip; one is not', () {
     expect(
       _shape(

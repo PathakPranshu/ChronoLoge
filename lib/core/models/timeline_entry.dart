@@ -208,17 +208,15 @@ List<TimelineEntry> _groupStays(List<TimelineItem> items) {
 }
 
 /// Puts the location updates after a departure (or two or more in a row) into
-/// one [TripEntry]. Weather and check-ins between them join it too.
+/// one [TripEntry]. Weather and check-ins between them, or between the
+/// departure and the first of them, join it too.
 List<TimelineEntry> _joinTrips(List<TimelineEntry> entries) {
   final joined = <TimelineEntry>[];
   var trip = <TimelineEntry>[];
   var after = <TimelineEntry>[]; // stay updates since the last move
 
   void flush(TimelineEntry? next) {
-    final from = switch (joined.lastOrNull) {
-      SingleEntry(:final item) when item.eventType == 'departure' => item,
-      _ => null,
-    };
+    final from = _departure(joined.lastOrNull);
     if (trip.where(_isMove).length >= (from == null ? 2 : 1)) {
       joined.add(
         TripEntry(
@@ -241,7 +239,8 @@ List<TimelineEntry> _joinTrips(List<TimelineEntry> entries) {
         ..addAll(after)
         ..add(entry);
       after = [];
-    } else if (trip.isNotEmpty && _isStayOnly(entry)) {
+    } else if ((trip.isNotEmpty || _departure(joined.lastOrNull) != null) &&
+        _isStayOnly(entry)) {
       after.add(entry);
     } else {
       flush(entry);
@@ -251,6 +250,11 @@ List<TimelineEntry> _joinTrips(List<TimelineEntry> entries) {
   flush(null);
   return joined;
 }
+
+TimelineItem? _departure(TimelineEntry? entry) => switch (entry) {
+  SingleEntry(:final item) when item.eventType == 'departure' => item,
+  _ => null,
+};
 
 bool _isMove(TimelineEntry entry) => switch (entry) {
   SingleEntry(:final item) || StayEntry(head: final item?, merged: []) =>

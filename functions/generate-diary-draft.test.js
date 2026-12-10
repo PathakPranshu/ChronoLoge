@@ -93,6 +93,36 @@ test("handles older weather-only entries without timeline event types", () => {
   assert.deepEqual(input.weatherChanges, [{ time: "16:00", temperatureTrend: "warmer" }]);
 });
 
+test("joins the drafted paragraphs with blank lines", async () => {
+  const input = parseDiaryRequest({ ...request, newsTopics: [] }, now);
+  const draft = await generateDiaryDraft(input, async () => ({
+    title: "Museum day",
+    paragraphs: ["I went to the museum.", " ", "Later I went home. "],
+  }));
+  assert.equal(draft.summary, "I went to the museum.\n\nLater I went home.");
+});
+
+test("says what each place is once, with its first visit", async () => {
+  const input = parseDiaryRequest({
+    ...request,
+    newsTopics: [],
+    events: [
+      { text: "Arrived at Toit", location: "Toit", about: "Brewpub with craft beers", eventType: "arrival" },
+      { text: "Still at Toit", location: "Toit", about: "Brewpub with craft beers", eventType: "note" },
+      { text: "Walked around", about: "Neighbourhood", eventType: "note" },
+    ],
+  }, now);
+  await generateDiaryDraft(input, async (instructions, fields) => {
+    assert.match(instructions, /'about'/);
+    assert.deepEqual(fields.events, [
+      { text: "Arrived at Toit", location: "Toit", about: "Brewpub with craft beers" },
+      { text: "Still at Toit", location: "Toit" },
+      { text: "Walked around" },
+    ]);
+    return { title: "Toit", summary: "I went to Toit, a busy brewpub." };
+  });
+});
+
 test("passes detected trip modes while omitting uncertain ones", async () => {
   const input = parseDiaryRequest({
     ...request,

@@ -54,6 +54,7 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
       database.getSetting(DiarySettingsKeys.landmarkRecognition),
       database.getSetting(DiarySettingsKeys.tripMotionStart),
       database.getSetting(_fontKey),
+      database.getSetting(DiarySettingsKeys.cyclingDetection),
       if (userId != null)
         database.getSetting(DiarySettingsKeys.automaticSummaryStart(userId)),
     ]);
@@ -83,8 +84,9 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
       landmarkRecognitionEnabled: values[14] == 'true',
       tripMotionEnabled: DateTime.tryParse(values[15] ?? '') != null,
       fontFamily: values[16] ?? '',
+      cyclingDetectionEnabled: values[17] == 'true',
       automaticSummariesEnabled:
-          userId != null && (values[17]?.isNotEmpty ?? false),
+          userId != null && (values[18]?.isNotEmpty ?? false),
     );
   }
 
@@ -104,6 +106,17 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
       );
     }
     return true;
+  }
+
+  // Off by default: bike pace looks like slow traffic, so without this
+  // those trips are just "Moved".
+  Future<void> setCyclingDetectionEnabled(bool enabled) async {
+    await _writeSetting(DiarySettingsKeys.cyclingDetection, enabled.toString());
+    if (ref.mounted) {
+      state = AsyncData(
+        state.requireValue.copyWith(cyclingDetectionEnabled: enabled),
+      );
+    }
   }
 
   // Saves whether confirmed stop coordinates may be sent to Wikimedia.

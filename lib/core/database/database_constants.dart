@@ -9,6 +9,7 @@ abstract final class DiarySettingsKeys {
   static const reviewedVenuePrompts = 'reviewed_venue_prompts_enabled';
   static const landmarkRecognition = 'landmark_recognition_enabled';
   static const tripMotionStart = 'trip_motion_start';
+  static const cyclingDetection = 'cycling_detection_enabled';
   static const newsInterests = 'news_interests';
 
   static String automaticSummaryStart(String userId) =>

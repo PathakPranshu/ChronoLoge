@@ -84,7 +84,11 @@ TripTransport? classifyTripMotion(
 }
 
 /// Estimates one travel mode from several consistent GPS observations.
-TripTransport classifyTripTransport(Iterable<TrackingRow> samples) {
+/// Without [cycling], bike pace doesn't count as a mode.
+TripTransport classifyTripTransport(
+  Iterable<TrackingRow> samples, {
+  bool cycling = true,
+}) {
   final votes = <TripTransport, int>{};
   var segmentCount = 0;
   TrackingRow? previous;
@@ -121,12 +125,17 @@ TripTransport classifyTripTransport(Iterable<TrackingRow> samples) {
     segmentCount++;
     final mode = TripTransport._forSpeed(speed);
     if (mode == TripTransport.moved ||
+        (!cycling && mode == TripTransport.cycling) ||
         mode != TripTransport._forSpeed(distance / seconds)) {
       continue;
     }
     votes.update(mode, (count) => count + 1, ifAbsent: () => 1);
   }
 
+  // A bike rarely holds 40 km/h, so a few clear readings that fast mean a
+  // car, even when slow traffic (cycling pace) took up most of the trip.
+  final driving = votes[TripTransport.driving] ?? 0;
+  if (driving >= 2 && driving * 5 >= segmentCount) return TripTransport.driving;
   for (final vote in votes.entries) {
     if (vote.value >= 2 && vote.value * 4 >= segmentCount * 3) return vote.key;
   }

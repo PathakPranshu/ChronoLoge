@@ -501,7 +501,7 @@ class _AutomaticDiarySettings extends ConsumerWidget {
             secondary: const Icon(Icons.directions_outlined),
             title: const Text('Improve travel detection'),
             subtitle: const Text(
-              'Use your phone’s motion activity to recognize walking, cycling, or vehicle trips.',
+              'Use your phone’s motion activity to recognize walking, cycling (when on), or vehicle trips.',
             ),
             value: settings.tripMotionEnabled,
             onChanged: (enabled) async {
@@ -525,6 +525,33 @@ class _AutomaticDiarySettings extends ConsumerWidget {
                       content: Text(
                         'Could not save the travel detection setting.',
                       ),
+                    ),
+                  );
+                }
+              }
+            },
+          ),
+        ),
+        Card(
+          child: SwitchListTile.adaptive(
+            secondary: const Icon(Icons.directions_bike_outlined),
+            title: const Text('Detect cycling'),
+            subtitle: const Text(
+              'Label bike rides as Cycling. Slow traffic moves at bike pace, '
+              'so a car ride may now and then show as Cycling too.',
+            ),
+            value: settings.cyclingDetectionEnabled,
+            onChanged: (enabled) async {
+              final messenger = ScaffoldMessenger.of(context);
+              try {
+                await ref
+                    .read(settingsViewModelProvider.notifier)
+                    .setCyclingDetectionEnabled(enabled);
+              } catch (_) {
+                if (messenger.mounted) {
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text('Could not save the cycling setting.'),
                     ),
                   );
                 }

@@ -4,6 +4,8 @@
 // An airport's pin can be a few kilometres from its terminals.
 const airportMetres = 3000;
 const stationMetres = 400;
+// Big airports have their own type; desks and kiosks inside are "airport".
+const airportTypes = ["airport", "international_airport"];
 
 function distanceMetres(from, to) {
   const radians = Math.PI / 180;
@@ -33,7 +35,7 @@ function stopAt(point, places) {
     const metres = distanceMetres(point, place.location);
     // Only a real airport: taxi stands and airline offices list "airport"
     // among their types too.
-    if (place.primaryType === "airport" && metres <= airportMetres) return "airport";
+    if (airportTypes.includes(place.primaryType) && metres <= airportMetres) return "airport";
     if ((place.types ?? []).includes("train_station") && metres <= stationMetres) {
       stop = "station";
     }
@@ -41,27 +43,64 @@ function stopAt(point, places) {
   return stop;
 }
 
+// The name of the airport at a point, e.g. "Kempegowda International
+// Airport", so the app can name the stop a flight left from or landed at.
+// Desks inside can be typed "airport" too: the most reviewed one wins.
+function airportNameAt(point, places) {
+  const [airport] = places
+    .filter((place) => airportTypes.includes(place.primaryType) &&
+      Number.isFinite(place.location?.latitude) &&
+      distanceMetres(point, place.location) <= airportMetres)
+    .sort((a, b) => (b.userRatingCount ?? 0) - (a.userRatingCount ?? 0));
+  const name = airport?.displayName?.text;
+  return typeof name === "string" && name.trim() ? name.trim().slice(0, 120) : null;
+}
+
+// For each point: "airport", "station" or null, and the airport's name.
 async function findTransitStops({ points, key, request = fetch }) {
-  return Promise.all(points.map(async (point) => {
+  async function search(fieldMask, body) {
     const response = await request("https://places.googleapis.com/v1/places:searchNearby", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": key,
-        "X-Goog-FieldMask": "places.location,places.primaryType,places.types",
+        "X-Goog-FieldMask": fieldMask,
       },
-      body: JSON.stringify({
-        includedTypes: ["airport", "train_station"],
-        rankPreference: "DISTANCE",
-        maxResultCount: 10,
-        locationRestriction: { circle: { center: point, radius: airportMetres } },
-      }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) throw new Error(`Places returned ${response.status}`);
-    const { places = [] } = await response.json();
-    return stopAt(point, places);
+    return (await response.json()).places ?? [];
+  }
+  const area = (point) => ({ circle: { center: point, radius: airportMetres } });
+  const results = await Promise.all(points.map(async (point) => {
+    const stop = stopAt(point, await search(
+      "places.location,places.primaryType,places.types",
+      {
+        includedTypes: [...airportTypes, "train_station"],
+        rankPreference: "DISTANCE",
+        maxResultCount: 10,
+        locationRestriction: area(point),
+      },
+    ));
+    if (stop !== "airport") return { stop, airport: null };
+    // Desks and kiosks in the terminal are typed "airport" too and fill the
+    // nearest results, so the name comes from the most popular ones.
+    const airports = await search(
+      "places.location,places.primaryType,places.displayName,places.userRatingCount",
+      {
+        includedPrimaryTypes: airportTypes,
+        rankPreference: "POPULARITY",
+        maxResultCount: 5,
+        locationRestriction: area(point),
+      },
+    );
+    return { stop, airport: airportNameAt(point, airports) };
   }));
+  return {
+    stops: results.map(({ stop }) => stop),
+    airports: results.map(({ airport }) => airport),
+  };
 }
 
-module.exports = { findTransitStops, parsePoints, stopAt };
+module.exports = { airportNameAt, findTransitStops, parsePoints, stopAt };

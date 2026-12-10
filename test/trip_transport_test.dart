@@ -34,6 +34,34 @@ void main() {
     expect(TripTransport.fromStorage(null), isNull);
   });
 
+  test('a few clear car speeds beat a slow trip at cycling pace', () {
+    // Slow city traffic, then two stretches faster than a bike holds.
+    expect(
+      classifyTripTransport(_route([5, 5, 5, 5, 5, 5, 18, 18])),
+      TripTransport.driving,
+    );
+    // One fast stretch (downhill) on a bike is not enough.
+    expect(
+      classifyTripTransport(_route([5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 12])),
+      TripTransport.cycling,
+    );
+  });
+
+  test('with cycling turned off, bike pace is Moved; cars still count', () {
+    expect(
+      classifyTripTransport(_route([5, 5, 5]), cycling: false),
+      TripTransport.moved,
+    );
+    expect(
+      classifyTripTransport(_route([5, 5, 5, 5, 5, 5, 18, 18]), cycling: false),
+      TripTransport.driving,
+    );
+    expect(
+      classifyTripTransport(_route([1.3, 1.3, 1.3]), cycling: false),
+      TripTransport.walking,
+    );
+  });
+
   test('average speed decides when readings are rough but regular', () {
     expect(
       classifyTripTransport(_route([1.3, 1.3, 1.3], accuracy: 80)),

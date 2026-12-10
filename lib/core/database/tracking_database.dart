@@ -133,7 +133,8 @@ class TrackingDatabase {
   /// Saves a stay's name, unless the user named the place themselves or it
   /// already has Google's name and this one is only an area.
   Future<bool> savePlaceName(int placeId, Neighbourhood name) async {
-    final updated = await (await _db).update(
+    final db = await _db;
+    final updated = await db.update(
       PlacesTable.name,
       {PlacesTable.neighbourhood: name.encode()},
       where:
@@ -141,7 +142,18 @@ class TrackingDatabase {
           '(${PlacesTable.neighbourhood} IS NULL OR ?)',
       whereArgs: [placeId, name.isLandmark ? 1 : 0],
     );
-    return updated > 0;
+    if (updated == 0) return false;
+    // A photo found under the old name (e.g. the area's) is looked up again.
+    await db.rawUpdate(
+      'UPDATE ${LocationSnapshotsTable.name} '
+      'SET ${LocationSnapshotsTable.googlePlaceId} = NULL '
+      'WHERE ${LocationSnapshotsTable.id} IN ('
+      'SELECT ${DiaryTimelineItemsTable.locationSnapshotId} '
+      'FROM ${DiaryTimelineItemsTable.name} '
+      'WHERE ${DiaryTimelineItemsTable.placeId} = ?)',
+      [placeId],
+    );
+    return true;
   }
 
   Future<bool> saveSnapshotName(int snapshotId, Neighbourhood name) async {

@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:geolocator/geolocator.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
@@ -350,16 +348,11 @@ class DiaryDatabase {
   }) async {
     final database = await _appDatabase.database;
     return database.transaction((transaction) async {
+      // Every 220 m, even within one area: a walk around the block still
+      // gets its route. Trip cards list only one place every 5 minutes.
       final previous = await _latestTimelineLocation(transaction, date);
-      // Still in the same area: wait for a 1 km move, so a drive through
-      // one suburb is one update, not one every 220 m.
-      final sameArea =
-          previous?.label.toLowerCase() == location.label.toLowerCase();
       if (previous != null &&
-          !location.isNewerMoveFrom(
-            previous,
-            sameArea ? math.max(minimumMetres, 1000) : minimumMetres,
-          )) {
+          !location.isNewerMoveFrom(previous, minimumMetres)) {
         return null;
       }
 
@@ -578,6 +571,34 @@ class DiaryDatabase {
     });
   }
 
+  // Deletes the automatic location updates since [since] that the user hasn't
+  // added to. An arrival is dated from the start of the stay, so updates
+  // saved while it was being confirmed are really the arriving.
+  Future<void> deleteAutomaticLocationsSince(
+    String date,
+    DateTime since,
+  ) async {
+    final database = await _appDatabase.database;
+    await database.delete(
+      DiaryTimelineItemsTable.name,
+      where:
+          '${DiaryTimelineItemsTable.entryDate} = ? AND '
+          '${DiaryTimelineItemsTable.occurredAt} >= ? AND '
+          "${DiaryTimelineItemsTable.source} = 'automatic' AND "
+          '${DiaryTimelineItemsTable.eventType} = ? AND '
+          "COALESCE(${DiaryTimelineItemsTable.userNote}, '') = '' AND "
+          "COALESCE(${DiaryTimelineItemsTable.mood}, '') = '' AND "
+          '${DiaryTimelineItemsTable.id} NOT IN (SELECT '
+          '${DiaryMediaTable.timelineItemId} FROM ${DiaryMediaTable.name} '
+          'WHERE ${DiaryMediaTable.timelineItemId} IS NOT NULL)',
+      whereArgs: [
+        date,
+        since.toUtc().toIso8601String(),
+        DiaryTimelineItemsTable.locationChangeEvent,
+      ],
+    );
+  }
+
   // Returns a day's active timeline, or just the requested item and its media.
   Future<List<DiaryEntryMap>> getTimelineItems(
     String date, {
@@ -603,7 +624,12 @@ class DiaryDatabase {
           THEN place.${PlacesTable.nameColumn}
         END AS saved_name,
         COALESCE(place.${PlacesTable.isUserNamed}, 0) AS at_saved_place,
-        CASE WHEN $_placePhotoStop THEN
+        -- A visit waits for its name: until Google answers, the card only
+        -- has the area's name, and the photo would be of the area.
+        CASE WHEN $_placePhotoStop AND (
+          timeline.${DiaryTimelineItemsTable.placeId} IS NULL OR
+          place.${PlacesTable.neighbourhood} IS NOT NULL
+        ) THEN
           location.${LocationSnapshotsTable.googlePlaceId} IS NOT NULL OR
           $_placePhotoAccuracy BETWEEN 0.01 AND 35
         END AS can_load_place_photo,

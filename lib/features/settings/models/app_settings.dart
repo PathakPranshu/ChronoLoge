@@ -17,6 +17,7 @@ class AppSettings {
     this.timeFormat = TimeFormat.hour24,
     this.automaticTrackingEnabled = true,
     this.tripMotionEnabled = false,
+    this.cyclingDetectionEnabled = false,
     this.landmarkRecognitionEnabled = false,
     this.automaticSummariesEnabled = false,
     this.healthIntegrationEnabled = false,
@@ -39,6 +40,7 @@ class AppSettings {
   final TimeFormat timeFormat;
   final bool automaticTrackingEnabled;
   final bool tripMotionEnabled;
+  final bool cyclingDetectionEnabled;
   final bool landmarkRecognitionEnabled;
   final bool automaticSummariesEnabled;
   final bool healthIntegrationEnabled;
@@ -59,6 +61,7 @@ class AppSettings {
     TimeFormat? timeFormat,
     bool? automaticTrackingEnabled,
     bool? tripMotionEnabled,
+    bool? cyclingDetectionEnabled,
     bool? landmarkRecognitionEnabled,
     bool? automaticSummariesEnabled,
     bool? healthIntegrationEnabled,
@@ -80,6 +83,8 @@ class AppSettings {
       automaticTrackingEnabled:
           automaticTrackingEnabled ?? this.automaticTrackingEnabled,
       tripMotionEnabled: tripMotionEnabled ?? this.tripMotionEnabled,
+      cyclingDetectionEnabled:
+          cyclingDetectionEnabled ?? this.cyclingDetectionEnabled,
       landmarkRecognitionEnabled:
           landmarkRecognitionEnabled ?? this.landmarkRecognitionEnabled,
       automaticSummariesEnabled:

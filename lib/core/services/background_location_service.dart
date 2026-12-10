@@ -475,23 +475,26 @@ class BackgroundLocationService {
     final placeId = _visit![VisitsTable.placeId]! as int;
     final place = await _tracking.getPlace(placeId);
     final label = _placeLabel(place);
-    await _tracking.endVisit(visitId, p.timestamp);
+    // The trip starts at the place itself, when the user set off: on foot
+    // that's minutes before they got 220 m away.
+    final leftAt = await _lastTimeNear(_visit!, p.timestamp) ?? p.timestamp;
+    await _tracking.endVisit(visitId, leftAt);
     final tripId = await _tracking.addTrip(
-      startedAt: p.timestamp,
+      startedAt: leftAt,
       startVisitId: visitId,
     );
     _trip = await _tracking.getActiveTrip();
     await _diary.addTimelineItem(
-      formatDateKey(p.timestamp.toLocal()),
-      occurredAt: p.timestamp,
+      formatDateKey(leftAt.toLocal()),
+      occurredAt: leftAt,
       textData: 'Left $label',
       mood: '',
       source: 'automatic',
       eventType: 'departure',
       locationSnapshotId: await _tracking.addLocationSnapshot(
-        recordedAt: p.timestamp,
-        latitude: p.latitude,
-        longitude: p.longitude,
+        recordedAt: leftAt,
+        latitude: (_visit![VisitsTable.latitude]! as num).toDouble(),
+        longitude: (_visit![VisitsTable.longitude]! as num).toDouble(),
         locationLabel: label,
       ),
       placeId: placeId,
@@ -502,6 +505,40 @@ class BackgroundLocationService {
     );
     _visit = null;
     onTimelineChanged?.call();
+  }
+
+  // When the user set off from [visit]: the last reading near it where the
+  // phone was still, up to 3 minutes before the last reading near it at all
+  // (a walk across a big place shouldn't start the trip early).
+  Future<DateTime?> _lastTimeNear(TrackingRow visit, DateTime until) async {
+    final arrivedAt = DateTime.parse(visit[VisitsTable.arrivedAt]! as String);
+    final hourBefore = until.subtract(const Duration(hours: 1));
+    final samples = await _tracking.getLocationSamples(
+      from: arrivedAt.isAfter(hourBefore) ? arrivedAt : hourBefore,
+      to: until,
+    );
+    DateTime? lastNear;
+    for (final sample in samples.reversed) {
+      final near =
+          (sample[LocationSamplesTable.accuracyMetres]! as num) <= 100 &&
+          Geolocator.distanceBetween(
+                (visit[VisitsTable.latitude]! as num).toDouble(),
+                (visit[VisitsTable.longitude]! as num).toDouble(),
+                (sample[LocationSamplesTable.latitude]! as num).toDouble(),
+                (sample[LocationSamplesTable.longitude]! as num).toDouble(),
+              ) <=
+              _stayRadius;
+      if (!near) continue;
+      final at = DateTime.parse(
+        sample[LocationSamplesTable.recordedAt]! as String,
+      );
+      lastNear ??= at;
+      if (lastNear.difference(at) > const Duration(minutes: 3)) break;
+      if ((sample[LocationSamplesTable.speedMetresSecond]! as num) < 0.5) {
+        return at;
+      }
+    }
+    return lastNear;
   }
 
   // A stay starts after 5 minutes within 120 m.
@@ -545,7 +582,7 @@ class BackgroundLocationService {
   Future<void> _arrive(_Stay stay, Position p) async {
     _stayTimer?.cancel();
     _stay = null;
-    final at = stay.startedAt;
+    final at = stay.arrivedAt;
     final known = await _placeAt(stay.latitude, stay.longitude);
     final isFirstVisit = known == null;
     final placeId =
@@ -569,6 +606,9 @@ class BackgroundLocationService {
     _visit = await _tracking.getActiveVisit();
     final tripId = await _endTrip(stay, visitId);
     final date = formatDateKey(at.toLocal());
+    // The arrival is dated back to when the user stopped, so an update
+    // saved since then would show up after it.
+    await _diary.deleteAutomaticLocationsSince(date, at);
     final timelineId = await _diary.addTimelineItem(
       date,
       occurredAt: at,
@@ -606,22 +646,32 @@ class BackgroundLocationService {
     _trip = null;
     final id = trip[TripsTable.id]! as int;
     final from = DateTime.parse(trip[TripsTable.startedAt]! as String);
-    final arrivedAt = stay.startedAt;
+    final arrivedAt = stay.arrivedAt;
     final samples = await _tracking.getLocationSamples(
       from: from,
       to: arrivedAt,
     );
     final motionStart = await _tripMotionStart();
+    final byMotion = motionStart == null
+        ? null
+        : await _tripMotion.transportForTrip(
+            from: from,
+            to: arrivedAt,
+            enabledAt: motionStart,
+          );
+    final cycling =
+        await _settings.getSetting(DiarySettingsKeys.cyclingDetection) ==
+        'true';
+    final bySpeed = classifyTripTransport(samples, cycling: cycling);
+    // The motion sensor sometimes takes a bumpy car ride for a bike, but a
+    // bike doesn't keep up with traffic. Cycling is also an opt-in setting.
     final transport =
-        await _longTripTransport(trip, stay, samples) ??
-        (motionStart == null
-            ? null
-            : await _tripMotion.transportForTrip(
-                from: from,
-                to: arrivedAt,
-                enabledAt: motionStart,
-              )) ??
-        classifyTripTransport(samples);
+        await _longTripTransport(trip, stay, visitId, samples) ??
+        (byMotion == TripTransport.cycling &&
+                (!cycling || bySpeed == TripTransport.driving)
+            ? bySpeed
+            : byMotion) ??
+        bySpeed;
     await _tracking.endTrip(
       id,
       endedAt: arrivedAt,
@@ -636,6 +686,7 @@ class BackgroundLocationService {
   Future<TripTransport?> _longTripTransport(
     TrackingRow trip,
     _Stay stay,
+    int endVisitId,
     List<TrackingRow> samples,
   ) async {
     final visit = await _tracking.getVisit(
@@ -659,19 +710,38 @@ class BackgroundLocationService {
       ...tripPauses(samples, [start, end]),
       end,
     ];
-    final stops = await _namer.transitStops(points);
+    final (:stops, :airports) = await _namer.transitStops(points);
     final transport = classifyLongTrip(
       metres: metres,
-      time: stay.startedAt.difference(
+      time: stay.arrivedAt.difference(
         DateTime.parse(trip[TripsTable.startedAt]! as String),
       ),
       stops: stops,
     );
+    // A flight leaves from and lands at airports, whatever small business
+    // near the terminal Google named the stops after.
+    if (transport == TripTransport.flight && airports.isNotEmpty) {
+      final end = await _tracking.getVisit(endVisitId);
+      await _nameAirport(visit[VisitsTable.placeId], airports.first);
+      await _nameAirport(end?[VisitsTable.placeId], airports.last);
+    }
     _log(
       'Long trip: ${(metres / 1000).round()} km, stops=$stops, '
       '${transport?.name}',
     );
     return transport;
+  }
+
+  Future<void> _nameAirport(Object? placeId, String? name) async {
+    if (placeId is! int || name == null) return;
+    final airport = Neighbourhood(
+      name: name,
+      level: NeighbourhoodLevel.landmark,
+      description: 'Airport',
+    );
+    if (await _tracking.savePlaceName(placeId, airport)) {
+      onTimelineChanged?.call();
+    }
   }
 
   // Names a stay with Google (or the area), unless the user saved the place
@@ -1052,18 +1122,37 @@ class _Stay {
   _Stay(Position p)
     : startedAt = p.timestamp.toUtc(),
       latitude = p.latitude,
-      longitude = p.longitude;
+      longitude = p.longitude {
+    _checkStopped(p);
+  }
 
   final DateTime startedAt;
   double latitude;
   double longitude;
   int count = 1;
+  int _averaged = 1;
+
+  // On foot the stay starts with the last steps of the walk, so the arrival
+  // is the first reading that says the phone stopped moving.
+  DateTime? _stoppedAt;
+  DateTime get arrivedAt => _stoppedAt ?? startedAt;
 
   double get confidence => (0.55 + count * 0.08).clamp(0.55, 0.95);
 
   void add(Position p) {
-    latitude = (latitude * count + p.latitude) / (count + 1);
-    longitude = (longitude * count + p.longitude) / (count + 1);
+    latitude = (latitude * _averaged + p.latitude) / (_averaged + 1);
+    longitude = (longitude * _averaged + p.longitude) / (_averaged + 1);
+    _averaged++;
     count++;
+    _checkStopped(p);
+  }
+
+  // From the stop on, the place is the average of the still readings only.
+  void _checkStopped(Position p) {
+    if (_stoppedAt != null || p.speed < 0 || p.speed >= 0.5) return;
+    _stoppedAt = p.timestamp.toUtc();
+    latitude = p.latitude;
+    longitude = p.longitude;
+    _averaged = 1;
   }
 }

@@ -55,10 +55,11 @@ class PlacePhotoService {
     final location = await _diary.getPlacePhotoLocation(timelineItemId);
     if (location == null) return const PlacePhotoResult();
     // Keyed by the stop itself (time and place), not the card's database ID,
-    // which starts again from 1 if the diary is reset.
+    // which starts again from 1 if the diary is reset, and by its name, so a
+    // place Google names later gets a photo of its own.
     final key =
         'google_${PhotoCache.keyFor('${location.recordedAt}|'
-        '${location.latitude}|${location.longitude}')}';
+        '${location.latitude}|${location.longitude}|${placeName ?? ''}')}';
     final saved = await PhotoCache.image(key);
     final details = await PhotoCache.readDetails(key);
     if (saved != null && details != null) {

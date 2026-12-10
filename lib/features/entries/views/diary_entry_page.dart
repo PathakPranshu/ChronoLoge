@@ -102,27 +102,14 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
                   AppSpacing.xl,
                   AppSpacing.md,
                 ),
-                child: SizedBox(
-                  height: 72,
-                  child: Center(
-                    child: IconButton.filled(
-                      tooltip: 'Save entry',
-                      onPressed:
-                          entryValue.isSaving ||
-                              entryValue.isAddingMedia ||
-                              _isGeneratingSummary
-                          ? null
-                          : _save,
-                      iconSize: 32,
-                      padding: const EdgeInsets.all(AppSpacing.xl),
-                      icon: entryValue.isSaving
-                          ? const SizedBox.square(
-                              dimension: 28,
-                              child: CircularProgressIndicator(strokeWidth: 3),
-                            )
-                          : const Icon(Icons.save_rounded),
-                    ),
-                  ),
+                child: FilledButton(
+                  onPressed:
+                      entryValue.isSaving ||
+                          entryValue.isAddingMedia ||
+                          _isGeneratingSummary
+                      ? null
+                      : _save,
+                  child: Text(entryValue.isSaving ? 'Saving…' : 'Save'),
                 ),
               ),
             ),

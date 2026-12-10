@@ -1,6 +1,7 @@
 import 'package:chronologe/core/database/database_constants.dart';
 import 'package:chronologe/core/models/trip_report.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 
 final _start = DateTime.utc(2026, 12, 8, 9);
 
@@ -63,6 +64,17 @@ void main() {
     );
     expect(report.slow, const Duration(minutes: 2));
     expect(report.heavyTraffic, isFalse);
+  });
+
+  test('counts the way from the place and on to where the user stopped', () {
+    final report = TripReport.fromSamples(
+      [_sample(1, 0.1), _sample(5, 0.4)],
+      start: _start,
+      end: _start.add(const Duration(minutes: 7)),
+      from: const LatLng(12.9, 77.6),
+      to: LatLng(12.9 + 0.5 / 111.2, 77.6),
+    );
+    expect(report.metres, closeTo(500, 5));
   });
 
   test('falls back to the trip distance once readings are gone', () {
