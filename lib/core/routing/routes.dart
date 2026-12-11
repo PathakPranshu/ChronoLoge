@@ -11,6 +11,7 @@ abstract final class Routes {
   static const drafts = '/drafts';
   static const draftEditor = '/draft-editor';
   static const diary = '/diary';
+  static const moodSelector = '/diary/mood-selector';
   static const login = '/login';
   static const register = '/register';
   static const pinSetup = '/pin-setup';

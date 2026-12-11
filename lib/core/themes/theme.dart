@@ -130,7 +130,7 @@ class CustomTheme {
       ),
       displaySmall: const TextStyle(
         fontFamily: 'Fraunces',
-        fontWeight: FontWeight(460),
+        fontWeight: FontWeight(450),
         fontVariations: [
           FontVariation.opticalSize(76),
           FontVariation('SOFT', 30),

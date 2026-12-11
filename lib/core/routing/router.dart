@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../demo.dart';
+import '../../features/diary/shared/diary_mood.dart';
+import '../../features/diary/ui/views/mood_selector_screen.dart';
 import '../../features/settings/ui/views/settings_screen.dart';
 import '../../features/settings/ui/views/account_screen.dart';
 import '../../features/settings/ui/views/preferences_screen.dart';
@@ -89,6 +91,30 @@ final goRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: Routes.diary,
         builder: (context, state) => const DiaryScreen(),
+      ),
+      GoRoute(
+        path: Routes.moodSelector,
+        builder: (context, state) {
+          final initialMood = DiaryMood.fromStorageKey(
+            state.uri.queryParameters['mood'],
+          );
+          final editDate = state.uri.queryParameters['date'];
+          final isEdit = editDate != null && editDate.isNotEmpty;
+
+          return MoodSelectorScreen(
+            initialMood: initialMood,
+            title: isEdit ? 'Update Mood' : 'Create New Diary',
+            confirmLabel: isEdit ? 'Save Mood' : 'Proceed',
+            editDate: editDate,
+            onMoodConfirmed: isEdit
+                ? null // Saves to SQLite & pops with the new DiaryMood
+                : (mood) {
+                    // TODO
+                    // Navigate to the Create Diary Inputs screen next
+                    // context.push('${Routes.createDiary}?mood=${mood.storageKey}');
+                  },
+          );
+        },
       ),
       GoRoute(
         path: Routes.draftEditor,

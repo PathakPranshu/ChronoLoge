@@ -15,6 +15,7 @@ dependencies:
     sdk: flutter
   flutter_riverpod: ^3.4.3
   flutter_secure_storage: ^11.2.0
+  flutter_svg: ^2.5.1
   google_fonts: ^8.2.1
   google_sign_in: ^7.2.0
   image_picker: ^1.2.3
@@ -41,3 +42,4 @@ flutter:
         - asset: assets/fonts/fraunces_variable.ttf
   assets:
     - assets/images/google_icon.png
+    - assets/icons/

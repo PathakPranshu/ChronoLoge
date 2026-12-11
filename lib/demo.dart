@@ -82,6 +82,11 @@ class DemoWelcome extends ConsumerWidget {
                     ),
                     textAlign: TextAlign.center,
                   ),
+                  const SizedBox(height: 24,),
+                  GestureDetector(
+                    onTap: () => context.push(Routes.moodSelector),
+                    child: Text("Mood Selector", style: TextStyle(color: theme.colorScheme.secondary),),
+                  )
                 ],
               );
             },

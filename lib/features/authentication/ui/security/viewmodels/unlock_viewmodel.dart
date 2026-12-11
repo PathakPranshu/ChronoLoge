@@ -40,8 +40,8 @@ class UnlockViewModel extends Notifier<UnlockState> {
   Future<bool> promptBiometrics() async {
     final authRepo = ref.read(authRepositoryProvider);
     final success = await authRepo.authenticateWithBiometrics(
-      "Unlock to view your memories",
-      "Unlock ChronoLoge",
+      "Authentication required",
+      "Unlock ChronoLoge to view your memories",
       "Use PIN Instead"
     );
     
