@@ -56,3 +56,6 @@ app.*.map.json
 /functions/node_modules/
 /functions/.env*
 /functions/.secret.local
+
+# Report and code documentation: a separate submission, not uploaded
+/docs/
