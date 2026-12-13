@@ -26,6 +26,7 @@ void main() {
       isDarkMode: true,
       fontFamily: '',
       accentColorValue: 0xff00aa55,
+      textScale: 1.3,
     );
     RememberedTheme.look = remembered;
     final users = StreamController<User?>();

@@ -167,6 +167,13 @@ TripTransport _byAverageSpeed(List<TrackingRow> samples) {
   return TripTransport.moved;
 }
 
+/// Faster than any plane (airliners cruise at about 900 km/h): the location
+/// jumped, e.g. a simulated jump or a GPS glitch, so the trip stays Moved.
+bool isLocationJump({required double metres, required Duration time}) {
+  final hours = time.inSeconds.clamp(1, 1 << 31) / 3600;
+  return metres / 1000 / hours > 1100;
+}
+
 /// A flight or a train ride, from what Google found at the trip's points:
 /// [stops] is the start, the places it paused, then the end, each
 /// 'airport', 'station' or null. Empty when the check couldn't run.
@@ -175,6 +182,7 @@ TripTransport? classifyLongTrip({
   required Duration time,
   required List<String?> stops,
 }) {
+  if (isLocationJump(metres: metres, time: time)) return null;
   final hours = time.inSeconds.clamp(1, 1 << 31) / 3600;
   final kmh = metres / 1000 / hours;
   final start = stops.firstOrNull;

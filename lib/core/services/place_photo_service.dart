@@ -114,9 +114,11 @@ class PlacePhotoService {
     final accuracy = location.accuracyMetres;
     final precise =
         accuracy != null && accuracy.isFinite && accuracy > 0 && accuracy <= 35;
-    final name = placeName?.trim() ?? '';
+    var name = placeName?.trim() ?? '';
+    // Offline, a stop is labelled with its coordinates: nothing to search.
+    if (RegExp(r'^-?[\d.]+, -?[\d.]+$').hasMatch(name)) name = '';
     // Without a saved place or a precise fix, the card's place name (e.g.
-    // "Vidhana Soudha") is searched near the stop instead.
+    // "Vidhana Soudha" or "Jayanagar") is searched near the stop instead.
     if (id == null && !precise && name.length < 2) {
       return const PlacePhotoResult();
     }
@@ -183,8 +185,9 @@ class PlacePhotoService {
   }
 
   Future<bool> _isEnabled() async =>
-      await _settings.getSetting(DiarySettingsKeys.landmarkRecognition) ==
-      'true';
+      // On unless the user turned it off.
+      await _settings.getSetting(DiarySettingsKeys.landmarkRecognition) !=
+      'false';
 
   Uri? _imageUri(Object? value) {
     final uri = _httpsUri(value);

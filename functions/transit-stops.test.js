@@ -4,10 +4,12 @@ const { airportNameAt, findTransitStops, parsePoints, stopAt } = require("./tran
 
 const point = { latitude: 13.1986, longitude: 77.7066 };
 
-function place(metresNorth, types, primaryType = types[0]) {
+// Real airports have thousands of reviews.
+function place(metresNorth, types, primaryType = types[0], userRatingCount = 20000) {
   return {
     primaryType,
     types,
+    userRatingCount,
     location: { latitude: point.latitude + metresNorth / 111195, longitude: point.longitude },
   };
 }
@@ -26,6 +28,16 @@ test("a business that only lists airport among its types is not an airport", () 
   assert.equal(
     stopAt(point, [place(500, ["taxi_stand", "airport"]), place(200, ["train_station"])]),
     "station");
+});
+
+test("a shop or desk filed under airport, with few reviews, is not one", () => {
+  const concierge = place(800, ["airport"], "airport", 60);
+  assert.equal(stopAt(point, [concierge]), null);
+  assert.equal(airportNameAt(point, [
+    { ...concierge, displayName: { text: "La Conciergerie Paris Airport" } },
+  ]), null);
+  assert.equal(stopAt(point, [place(800, ["international_airport"], "international_airport", 0)]),
+    "airport");
 });
 
 test("an airport beats a nearer station", () => {

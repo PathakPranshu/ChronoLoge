@@ -62,6 +62,16 @@ void main() {
       tester.widget<TextField>(find.byType(TextField).first).controller?.text,
       'Alex Chen',
     );
+    // Signing out is a text button in the profile card.
+    expect(find.widgetWithText(TextButton, 'Sign out'), findsOneWidget);
+    // It asks first, and Cancel keeps you signed in.
+    await tester.tap(find.widgetWithText(TextButton, 'Sign out'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign out?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign out?'), findsNothing);
+    expect(find.text('Account'), findsOneWidget);
     // Every option is on the page itself, without pop-ups.
     for (final section in ['Display name', 'Email', 'Password']) {
       expect(find.text(section), findsOneWidget);
@@ -70,7 +80,6 @@ void main() {
     await tester.drag(find.byType(ListView).last, const Offset(0, -3000));
     await tester.pumpAndSettle();
     expect(find.text('I understand this can’t be undone'), findsOneWidget);
-    expect(find.text('Sign out'), findsWidgets);
     expect(find.byType(Dialog), findsNothing);
   });
 }

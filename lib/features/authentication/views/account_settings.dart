@@ -2,9 +2,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/database/database_providers.dart';
 import '../../../core/themes/app_tokens.dart';
 import '../../../core/widgets/app_layout.dart';
-import '../../../core/database/database_providers.dart';
+import '../../../core/widgets/confirmation_dialog.dart';
 import '../../settings/viewmodels/cloud_backup_view_model.dart';
 import '../viewmodels/authentication_view_model.dart';
 
@@ -90,6 +91,24 @@ class _AccountSettingsState extends ConsumerState<AccountSettings> {
     }
   }
 
+  Future<void> _confirmSignOut() async {
+    final confirmed = await showConfirmationDialog(
+      context,
+      title: 'Sign out?',
+      message:
+          'Your diary stays on this phone, locked to your account. You’ll '
+          'need to sign in and set a new PIN to open it again.',
+      confirmLabel: 'Sign out',
+      icon: Icons.logout_rounded,
+    );
+    if (!confirmed || !mounted) return;
+    await _run(
+      _AccountTask.signOut,
+      (accounts) => accounts.signOut(),
+      onDone: _leaveAccountPage,
+    );
+  }
+
   void _leaveAccountPage() =>
       Navigator.of(context).popUntil((route) => route.isFirst);
 
@@ -108,6 +127,7 @@ class _AccountSettingsState extends ConsumerState<AccountSettings> {
         const PageHeading('Account'),
         const SizedBox(height: AppSpacing.lg),
         AppSection(
+          error: _failed == _AccountTask.signOut ? _error : null,
           children: [
             Row(
               children: [
@@ -145,6 +165,22 @@ class _AccountSettingsState extends ConsumerState<AccountSettings> {
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: colors.onSurfaceVariant,
                         ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(0, 36),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: busy ? null : _confirmSignOut,
+                        child: _running == _AccountTask.signOut
+                            ? const SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Text('Sign out'),
                       ),
                     ],
                   ),
@@ -186,7 +222,8 @@ class _AccountSettingsState extends ConsumerState<AccountSettings> {
               ? [
                   Text(
                     'We’ll email a link to the new address. Your email '
-                    'changes once you open it.',
+                    'changes once you open it, and you’ll then be asked to '
+                    'sign in again with the new address. Your diary stays.',
                     style: theme.textTheme.bodyMedium,
                   ),
                   TextField(
@@ -284,30 +321,6 @@ class _AccountSettingsState extends ConsumerState<AccountSettings> {
                 ],
         ),
         AppSection(
-          icon: Icons.logout_rounded,
-          title: 'Sign out',
-          error: _failed == _AccountTask.signOut ? _error : null,
-          children: [
-            Text(
-              'Sign out of ChronoLoge on this phone. Your diary stays here, '
-              'locked to your account: nobody else signing in can see it.',
-              style: theme.textTheme.bodyMedium,
-            ),
-            _ActionButton(
-              label: 'Sign out',
-              outlined: true,
-              running: _running == _AccountTask.signOut,
-              onPressed: busy
-                  ? null
-                  : () => _run(
-                      _AccountTask.signOut,
-                      (accounts) => accounts.signOut(),
-                      onDone: _leaveAccountPage,
-                    ),
-            ),
-          ],
-        ),
-        AppSection(
           icon: Icons.delete_forever_outlined,
           title: 'Delete account',
           destructive: true,
@@ -379,14 +392,12 @@ class _ActionButton extends StatelessWidget {
     required this.label,
     required this.running,
     required this.onPressed,
-    this.outlined = false,
     this.destructive = false,
   });
 
   final String label;
   final bool running;
   final VoidCallback? onPressed;
-  final bool outlined;
   final bool destructive;
 
   @override
@@ -400,9 +411,6 @@ class _ActionButton extends StatelessWidget {
           )
         : Text(label);
     // Height, padding and shape come from the app theme.
-    if (outlined) {
-      return OutlinedButton(onPressed: onPressed, child: child);
-    }
     return FilledButton(
       style: destructive
           ? FilledButton.styleFrom(

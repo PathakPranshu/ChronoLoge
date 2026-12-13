@@ -12,12 +12,14 @@ import '../../../core/database/diary_database.dart';
 import '../../../core/database/settings_database.dart';
 import '../../../core/database/tracking_database.dart';
 import '../../../core/models/timeline_item.dart';
+import '../../../core/services/neighbourhood.dart';
 import '../../../core/services/place_namer.dart';
 import '../../../core/services/media_encryption_provider.dart';
 import '../../../core/services/media_encryption_service.dart';
 import '../../../core/services/weather_location_service.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/utils/file_helpers.dart';
+import '../../places/services/place_search_service.dart';
 import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
 
@@ -150,7 +152,8 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
   /// fix, a weather request, every query) for each point made the app
   /// stutter, so this waits a moment (a departure and the next place usually
   /// arrive together), reloads only the day's entries, and refreshes the
-  /// weather banner only when it is a few minutes old.
+  /// weather banner only when it is a few minutes old or the user has moved
+  /// somewhere else.
   void refreshAfterTracking() {
     _trackingRefresh?.cancel();
     _trackingRefresh = Timer(const Duration(seconds: 1), () async {
@@ -165,11 +168,31 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       final weatherAge = DateTime.now().difference(
         _weatherLoadedAt ?? DateTime(0),
       );
-      if (ref.mounted && weatherAge > const Duration(minutes: 5)) {
+      if (ref.mounted &&
+          (weatherAge > const Duration(minutes: 5) ||
+              await _movedFromBanner(today))) {
         final unit = ref.read(settingsViewModelProvider).value?.temperatureUnit;
         await _loadWeatherAfterBuild(today, unit ?? TemperatureUnit.celsius);
       }
     });
+  }
+
+  // Whether the latest tracked location is somewhere else than the banner
+  // shows (220 m, the distance that counts as leaving a place), so the
+  // banner follows the user to a new place without waiting 5 minutes.
+  Future<bool> _movedFromBanner(String dateKey) async {
+    final latitude = state.value?.latitude;
+    final longitude = state.value?.longitude;
+    final latest = await _database.getLatestTimelineLocation(dateKey);
+    if (latest == null) return false;
+    if (latitude == null || longitude == null) return true;
+    return Geolocator.distanceBetween(
+          latitude,
+          longitude,
+          latest.latitude,
+          latest.longitude,
+        ) >
+        220;
   }
 
   Future<void> saveManualContent({
@@ -227,6 +250,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     required List<String> voiceMemoLocations,
     required String locationLabel,
     required String weatherLabel,
+    ChosenPlace? place,
   }) async {
     final current = state.requireValue;
     if (current.isAddingSnippet) return;
@@ -243,7 +267,10 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
           DateTime.now().difference(occurredAt) >= const Duration(minutes: 1)
           ? await _database.timelineContextAt(current.dateKey, occurredAt)
           : null;
-      final locationSnapshotId = earlier != null
+      // A place the user picked wins over where the phone thought they were.
+      final locationSnapshotId = place != null
+          ? await _saveChosenPlace(occurredAt, place)
+          : earlier != null
           ? earlier.locationSnapshotId
           : await _saveLocationSnapshot(current, occurredAt, locationLabel);
       final weatherSnapshotId = earlier != null
@@ -290,6 +317,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     required List<XFile> newImages,
     required List<String> retainedVoiceMemoLocations,
     required List<String> newVoiceMemoLocations,
+    ChosenPlace? place,
   }) async {
     await future;
     final current = state.requireValue;
@@ -322,6 +350,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
         media: _mediaInputs(finalImages, finalVoiceMemos),
         movedTo: moved ? occurredAt : null,
       );
+      if (place != null) await _changeLocation(original, occurredAt, place);
       savedToDatabase = true;
 
       final removedLocations = <String>[
@@ -634,6 +663,45 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       rethrow;
     }
   }
+
+  // Corrects where an item happened. An automatic stop renames its place, so
+  // every card there (arrived, left, Day started) and its photo change too;
+  // a note or a passing update just takes the picked place.
+  Future<void> _changeLocation(
+    TimelineItem item,
+    DateTime occurredAt,
+    ChosenPlace place,
+  ) async {
+    final placeId = item.placeId;
+    if (item.isAutomatic && placeId != null) {
+      final corrected = await _trackingDatabase.correctPlace(
+        placeId,
+        name: _chosenName(place),
+        latitude: place.latitude,
+        longitude: place.longitude,
+        googlePlaceId: place.googlePlaceId,
+      );
+      if (corrected) return;
+    }
+    final snapshotId = await _saveChosenPlace(occurredAt, place);
+    await _database.setTimelineItemLocation(item.id, snapshotId);
+  }
+
+  Future<int> _saveChosenPlace(DateTime occurredAt, ChosenPlace place) =>
+      _trackingDatabase.addLocationSnapshot(
+        recordedAt: occurredAt,
+        latitude: place.latitude,
+        longitude: place.longitude,
+        locationLabel: place.name,
+        neighbourhood: _chosenName(place),
+        googlePlaceId: place.googlePlaceId,
+      );
+
+  Neighbourhood _chosenName(ChosenPlace place) => Neighbourhood(
+    name: place.name,
+    level: NeighbourhoodLevel.landmark,
+    description: place.address,
+  );
 
   // Saves the location shown in the snippet dialog as a permanent snapshot.
   Future<int?> _saveLocationSnapshot(

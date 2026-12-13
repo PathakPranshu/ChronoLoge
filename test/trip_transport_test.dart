@@ -104,6 +104,31 @@ void main() {
     );
   });
 
+  test('a jump faster than any plane is not a flight', () {
+    // Bangalore airport to Paris in a minute: a simulated jump.
+    expect(
+      isLocationJump(metres: 7852000, time: const Duration(minutes: 1)),
+      isTrue,
+    );
+    expect(
+      classifyLongTrip(
+        metres: 7852000,
+        time: const Duration(minutes: 1),
+        stops: ['airport', 'airport'],
+      ),
+      isNull,
+    );
+    // Bangalore to Chennai in 25 minutes is fast, but a plane can do it.
+    expect(
+      classifyLongTrip(
+        metres: 290000,
+        time: const Duration(minutes: 25),
+        stops: ['airport', 'airport'],
+      ),
+      TripTransport.flight,
+    );
+  });
+
   test('a station, then more stations on the way, is a train', () {
     const time = Duration(hours: 2);
     expect(

@@ -18,6 +18,7 @@ final settingsViewModelProvider =
 /// Loads settings from SQLite and updates one setting at a time.
 class SettingsViewModel extends AsyncNotifier<AppSettings> {
   static const _fontKey = 'app_font_family';
+  static const _textScaleKey = 'text_scale';
   static const _themeKey = 'theme_mode';
   static const _accentKey = 'accent_color';
   static const _backupsKey = 'backups_enabled';
@@ -55,9 +56,22 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
       database.getSetting(DiarySettingsKeys.tripMotionStart),
       database.getSetting(_fontKey),
       database.getSetting(DiarySettingsKeys.cyclingDetection),
+      database.getSetting(_textScaleKey),
+      database.getSetting(DiarySettingsKeys.demoMode),
       if (userId != null)
         database.getSetting(DiarySettingsKeys.automaticSummaryStart(userId)),
     ]);
+
+    // Automatic summaries are on unless the user turned them off: the first
+    // time an account opens the app, summaries start from that day.
+    var summaryStart = userId == null ? null : values[20];
+    if (userId != null && summaryStart == null) {
+      summaryStart = formatDateKey(DateTime.now());
+      await database.setSetting(
+        DiarySettingsKeys.automaticSummaryStart(userId),
+        summaryStart,
+      );
+    }
 
     return AppSettings(
       isDarkMode: values[0] == 'dark',
@@ -81,12 +95,14 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
       dailyReminderHour: _validHour(values[11]),
       dailyReminderMinute: _validMinute(values[12]),
       newPlacePromptsEnabled: values[13] == 'true',
-      landmarkRecognitionEnabled: values[14] == 'true',
+      // On unless the user turned it off.
+      landmarkRecognitionEnabled: values[14] != 'false',
       tripMotionEnabled: DateTime.tryParse(values[15] ?? '') != null,
       fontFamily: values[16] ?? '',
       cyclingDetectionEnabled: values[17] == 'true',
-      automaticSummariesEnabled:
-          userId != null && (values[18]?.isNotEmpty ?? false),
+      textScale: double.tryParse(values[18] ?? '') ?? 1.0,
+      demoModeEnabled: values[19] == 'true',
+      automaticSummariesEnabled: summaryStart?.isNotEmpty ?? false,
     );
   }
 
@@ -109,17 +125,20 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
   }
 
   // Off by default: bike pace looks like slow traffic, so without this
-  // those trips are just "Moved".
-  Future<void> setCyclingDetectionEnabled(bool enabled) async {
+  // those trips are just "Moved". Turning it on also asks for the motion
+  // sensor, which tells a bike from slow traffic far better than GPS speed.
+  // Returns false when motion access is unavailable (GPS speed only then).
+  Future<bool> setCyclingDetectionEnabled(bool enabled) async {
     await _writeSetting(DiarySettingsKeys.cyclingDetection, enabled.toString());
     if (ref.mounted) {
       state = AsyncData(
         state.requireValue.copyWith(cyclingDetectionEnabled: enabled),
       );
     }
+    return setTripMotionEnabled(enabled);
   }
 
-  // Saves whether confirmed stop coordinates may be sent to Wikimedia.
+  // Saves whether stop coordinates may be sent to Google to name places.
   Future<void> setLandmarkRecognitionEnabled(bool enabled) async {
     await _writeSetting(
       DiarySettingsKeys.landmarkRecognition,
@@ -160,6 +179,19 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
     if (ref.mounted) {
       state = AsyncData(state.requireValue.copyWith(fontFamily: family));
     }
+  }
+
+  Future<void> setDemoModeEnabled(bool enabled) async {
+    await _writeSetting(DiarySettingsKeys.demoMode, enabled.toString());
+    state = AsyncData(state.requireValue.copyWith(demoModeEnabled: enabled));
+  }
+
+  Future<void> setTextScale(double value) async {
+    // The slider moves in steps of 10%; rounding keeps values like 1.2
+    // exact.
+    final scale = (value * 10).round() / 10;
+    state = AsyncData(state.requireValue.copyWith(textScale: scale));
+    await _writeSetting(_textScaleKey, scale.toString());
   }
 
   Future<void> setAccentColor(int colorValue) async {

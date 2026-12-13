@@ -48,13 +48,31 @@ class BackgroundTrackingController
       unawaited(cancelHourlyBackgroundWorker());
     });
 
+    // Motion is only collected while cycling detection is on.
+    ref.listen(
+      settingsViewModelProvider.select((settings) {
+        final value = settings.value;
+        return value == null
+            ? null
+            : (
+                motion: value.tripMotionEnabled,
+                cycling: value.cyclingDetectionEnabled,
+              );
+      }),
+      (previous, next) {
+        if (next != null && previous != next) {
+          unawaited(service.syncTripMotion());
+        }
+      },
+    );
+
     ref.listen(
       settingsViewModelProvider.select(
-        (settings) => settings.value?.tripMotionEnabled,
+        (settings) => settings.value?.demoModeEnabled,
       ),
-      (previous, enabled) {
-        if (enabled != null && previous != enabled) {
-          unawaited(service.syncTripMotion());
+      (previous, next) {
+        if (next != null && previous != next) {
+          unawaited(service.syncDemoMode());
         }
       },
     );

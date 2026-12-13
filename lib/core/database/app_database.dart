@@ -6,6 +6,7 @@ import 'package:sqflite_sqlcipher/sqflite.dart';
 
 import 'account_storage.dart';
 import 'database_constants.dart';
+import 'database_owner.dart';
 import 'database_key_provider.dart';
 
 /// Opens one account's encrypted SQLite diary.
@@ -43,7 +44,10 @@ class AppDatabase {
 
   Future<Database> _open() async {
     // The background worker opens the diary of whoever last used the app.
-    if (singleInstance) await AccountStorage.setActive(account.userId);
+    if (singleInstance) {
+      await waitForWorker();
+      await AccountStorage.setActive(account.userId);
+    }
     final fullPath = await filePath;
     final password = await _keyProvider.getOrCreateKey(
       hasExistingDatabase: await databaseExists(fullPath),

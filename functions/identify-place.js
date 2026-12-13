@@ -1,4 +1,5 @@
 const { nearestVenues } = require("./match-reviewed-venue");
+const { isAirport } = require("./transit-stops");
 
 // Fixes less precise than this can't tell neighbouring shops apart.
 const maxAccuracyMetres = 75;
@@ -38,7 +39,9 @@ function isUsableNamingFix({ latitude, longitude, accuracyMetres }) {
 function namingSearchBody(fix) {
   return {
     excludedPrimaryTypes,
-    rankPreference: "DISTANCE",
+    // The best-known places nearby, so a landmark isn't crowded out of the
+    // 20 results by the shops around it.
+    rankPreference: "POPULARITY",
     maxResultCount: 20,
     locationRestriction: {
       circle: {
@@ -71,27 +74,19 @@ function displayName(place) {
   return typeof name === "string" ? name.trim().slice(0, 120) : "";
 }
 
-// Picks the one named place the user is clearly at, or none. The nearest
-// place wins when nothing else is about as close; when several are, the one
-// far more people know (by review count) wins, e.g. a landmark building over
-// the small offices inside it.
+// Picks the place the user is at: of the places close enough (a shop
+// within 40 m, a large site within 150 m), the one most people have reviewed,
+// so a landmark wins over the small businesses around it. The nearer one
+// wins a tie. A business merely filed under "airport" (a desk, a helipad, a
+// travel shop) is never named as one.
 function matchNamedPlace(fix, places) {
-  const candidates = nearestVenues(fix, places).filter(({ place, distance }) =>
-    displayName(place).length > 0 &&
-    distance <= (largePlaceTypes.has(place.primaryType) ? largePlaceMetres : smallPlaceMetres));
-  const [nearest] = candidates;
-  if (!nearest) return null;
-
-  const gap = Math.max(15, fix.accuracyMetres);
-  const close = candidates.filter(({ distance }) => distance - nearest.distance < gap);
-  let chosen = close.length === 1 ? nearest : null;
-  if (!chosen) {
-    const [best, next] = [...close].sort((a, b) =>
-      (b.place.userRatingCount ?? 0) - (a.place.userRatingCount ?? 0));
-    const bestCount = best.place.userRatingCount ?? 0;
-    if (bestCount >= 50 && bestCount >= 3 * (next.place.userRatingCount ?? 0)) chosen = best;
-  }
-  return chosen ? describe(chosen.place) : null;
+  const [best] = nearestVenues(fix, places)
+    .filter(({ place, distance }) =>
+      displayName(place).length > 0 &&
+      (!airportTypes.includes(place.primaryType) || isAirport(place)) &&
+      distance <= (largePlaceTypes.has(place.primaryType) ? largePlaceMetres : smallPlaceMetres))
+    .sort((a, b) => (b.place.userRatingCount ?? 0) - (a.place.userRatingCount ?? 0));
+  return best ? describe(best.place) : null;
 }
 
 // The airport within 3 km, for a stop at a terminal kerb or gate, far from
@@ -99,7 +94,7 @@ function matchNamedPlace(fix, places) {
 // too, so the one far more people reviewed (the airport itself) wins.
 function matchAirport(fix, places) {
   const [airport] = nearestVenues(fix, places)
-    .filter(({ place, distance }) => airportTypes.includes(place.primaryType) &&
+    .filter(({ place, distance }) => isAirport(place) &&
       displayName(place).length > 0 && distance <= airportMetres)
     .sort((a, b) => (b.place.userRatingCount ?? 0) - (a.place.userRatingCount ?? 0));
   return airport ? describe(airport.place) : null;
@@ -135,11 +130,10 @@ async function identifyPlace({ fix, key, request = fetch }) {
     if (!response.ok) throw new Error(`Places returned ${response.status}`);
     return (await response.json()).places ?? [];
   }
-  // Nothing named right here, or only a desk inside an airport: name the
-  // airport itself.
+  // Nothing named right here, e.g. at a terminal kerb far from the
+  // airport's pin: name the airport, if a real one is within 3 km.
   const named = matchNamedPlace(fix, await search(namingSearchBody(fix)));
-  if (named && named.primaryType !== "airport") return named;
-  return matchAirport(fix, await search(airportSearchBody(fix))) ?? named;
+  return named ?? matchAirport(fix, await search(airportSearchBody(fix)));
 }
 
 module.exports = {

@@ -256,12 +256,7 @@ class _DayRouteMapState extends State<DayRouteMap> {
                           ),
                       ],
                     ),
-                    SimpleAttributionWidget(
-                      source: const Text('OpenStreetMap contributors'),
-                      onTap: () => launchUrl(
-                        Uri.parse('https://www.openstreetmap.org/copyright'),
-                      ),
-                    ),
+                    const MapCredit(),
                   ],
                 ),
                 Positioned(
@@ -306,9 +301,10 @@ class _DayRouteMapState extends State<DayRouteMap> {
                 ),
                 if (selected != null)
                   Positioned(
-                    bottom: 29,
+                    // Beside the map credit button, so it stays reachable.
+                    bottom: 10,
                     left: 10,
-                    right: 10,
+                    right: 56,
                     child: Material(
                       color: colors.surface,
                       borderRadius: BorderRadius.circular(14),
@@ -541,9 +537,7 @@ class TripRouteMap extends StatelessWidget {
                   end(finish, filled: true),
               ],
             ),
-            const SimpleAttributionWidget(
-              source: Text('OpenStreetMap contributors'),
-            ),
+            const MapCredit(),
           ],
         ),
       ),
@@ -580,6 +574,37 @@ class _PointNumber extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The credit OpenStreetMap's tiles need, as an "i" button in the corner
+/// like the Google Maps photo credits. Tapping it shows the credit, which
+/// links to their copyright page. Goes in a FlutterMap's children.
+class MapCredit extends StatelessWidget {
+  const MapCredit({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return RichAttributionWidget(
+      showFlutterMapAttribution: false,
+      popupBackgroundColor: Theme.of(context).colorScheme.surface,
+      openButton: (context, open) => IconButton(
+        tooltip: 'Map credits',
+        onPressed: open,
+        icon: const CircleAvatar(
+          radius: 13,
+          backgroundColor: Colors.black54,
+          child: Icon(Icons.info_outline, size: 16, color: Colors.white),
+        ),
+      ),
+      attributions: [
+        TextSourceAttribution(
+          'OpenStreetMap contributors',
+          onTap: () =>
+              launchUrl(Uri.parse('https://www.openstreetmap.org/copyright')),
+        ),
+      ],
     );
   }
 }

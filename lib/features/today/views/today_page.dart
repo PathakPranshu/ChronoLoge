@@ -22,11 +22,13 @@ import '../../../core/widgets/journal_event_card.dart';
 import '../../../core/widgets/place_photo_button.dart';
 import '../../../core/widgets/voice_memo_player.dart';
 import '../../entries/viewmodels/diary_view_model.dart';
+import '../../places/services/place_search_service.dart';
 import '../../tracking/views/trip_report_page.dart';
 import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
 import '../../tracking/viewmodels/background_tracking_controller.dart';
 import '../viewmodels/today_view_model.dart';
+import 'location_picker_dialog.dart';
 import 'voice_memo_dialog.dart';
 import '../../../core/themes/app_tokens.dart';
 
@@ -218,6 +220,9 @@ class _TodayPageState extends ConsumerState<TodayPage> {
         locationLabel: today.locationLabel,
         weatherLabel: today.weatherLabel,
         timeline: today.timelineItems,
+        near: today.latitude == null || today.longitude == null
+            ? null
+            : LatLng(today.latitude!, today.longitude!),
       ),
     );
     if (draft == null || !mounted) return;
@@ -233,6 +238,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
             voiceMemoLocations: draft.newVoiceMemoLocations,
             locationLabel: today.locationLabel,
             weatherLabel: today.weatherLabel,
+            place: draft.place,
           );
     } catch (_) {
       if (mounted) _showError('Could not save that snippet.');
@@ -1180,6 +1186,7 @@ Future<void> showTimelineItemEditor(
           newImages: draft.newImages,
           retainedVoiceMemoLocations: draft.retainedVoiceMemoLocations,
           newVoiceMemoLocations: draft.newVoiceMemoLocations,
+          place: draft.place,
         );
     if (context.mounted) ref.invalidate(diaryViewModelProvider(item.dateKey));
   } catch (_) {
@@ -1201,6 +1208,7 @@ class _SnippetDraft {
     required this.newImages,
     required this.retainedVoiceMemoLocations,
     required this.newVoiceMemoLocations,
+    this.place,
   });
 
   final DateTime occurredAt;
@@ -1210,6 +1218,9 @@ class _SnippetDraft {
   final List<XFile> newImages;
   final List<String> retainedVoiceMemoLocations;
   final List<String> newVoiceMemoLocations;
+
+  /// Where the user says this really happened, when the GPS got it wrong.
+  final ChosenPlace? place;
 }
 
 // Popup used to add a new timeline snippet or edit an existing one.
@@ -1221,6 +1232,7 @@ class _SnippetDialog extends StatefulWidget {
     required this.weatherLabel,
     this.item,
     this.timeline = const [],
+    this.near,
   });
 
   final String dateKey;
@@ -1232,6 +1244,9 @@ class _SnippetDialog extends StatefulWidget {
   /// The day so far, used to show where the user was and the weather when a
   /// new note is moved to an earlier time.
   final List<TimelineItem> timeline;
+
+  /// Where the phone is, so place search starts nearby for a new note.
+  final LatLng? near;
 
   @override
   State<_SnippetDialog> createState() => _SnippetDialogState();
@@ -1247,12 +1262,14 @@ class _SnippetDialogState extends State<_SnippetDialog> {
   late final List<String> _retainedVoiceMemoLocations;
   final List<String> _newVoiceMemoLocations = [];
   late String _mood;
+  ChosenPlace? _place;
   bool _isClosing = false;
   bool _keepNewVoiceMemos = false;
 
   // Automatic items can be saved empty, which removes the user's additions.
   bool get _canSave =>
       (widget.item?.hasUserAdditions ?? false) ||
+      _place != null ||
       _controller.text.trim().isNotEmpty ||
       _mood.isNotEmpty ||
       _retainedImageLocations.isNotEmpty ||
@@ -1289,6 +1306,24 @@ class _SnippetDialogState extends State<_SnippetDialog> {
   // events keep the time they were recorded.
   bool get _canChangeTime => widget.item?.isAutomatic != true;
 
+  // Notes and stops can be moved to the right place. Saved places (Home,
+  // Work…) are named by the user already; weather updates have no place.
+  bool get _canChangeLocation {
+    final item = widget.item;
+    if (item == null) return true;
+    if (item.atSavedPlace) return false;
+    return !item.isAutomatic || item.isPlaceEvent;
+  }
+
+  Future<void> _changeLocation(String currentName) async {
+    final place = await showLocationPicker(
+      context,
+      currentName: currentName,
+      near: widget.item?.position ?? widget.near,
+    );
+    if (place != null && mounted) setState(() => _place = place);
+  }
+
   bool get _isEarlier => _openedAt.difference(_occurredAt).inMinutes >= 1;
 
   Future<void> _pickTime() async {
@@ -1324,6 +1359,14 @@ class _SnippetDialogState extends State<_SnippetDialog> {
   // Where the user was and the weather at the chosen time, from the day's
   // timeline; the current values while the note is for now.
   ({String location, String weather}) get _contextAtTime {
+    final place = _place;
+    if (place != null) {
+      return (location: place.name, weather: _timeContext.weather);
+    }
+    return _timeContext;
+  }
+
+  ({String location, String weather}) get _timeContext {
     final item = widget.item;
     if (item != null && item.occurredAt == _occurredAt) {
       return (location: item.locationLabel, weather: item.weatherLabel);
@@ -1466,6 +1509,31 @@ class _SnippetDialogState extends State<_SnippetDialog> {
                             weatherLabel: weather,
                           ),
                         ],
+                        // Wrong place? Pick where the user really was.
+                        if (_canChangeLocation)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: _isClosing
+                                  ? null
+                                  : () => _changeLocation(
+                                      _contextAtTime.location,
+                                    ),
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              icon: const Icon(
+                                Icons.edit_location_alt_outlined,
+                                size: 18,
+                              ),
+                              label: Text(
+                                _place == null
+                                    ? 'Change location'
+                                    : 'Location changed · Change again',
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -1680,6 +1748,7 @@ class _SnippetDialogState extends State<_SnippetDialog> {
           _retainedVoiceMemoLocations,
         ),
         newVoiceMemoLocations: List.unmodifiable(_newVoiceMemoLocations),
+        place: _place,
       ),
     );
   }

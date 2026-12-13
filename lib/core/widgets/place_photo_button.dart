@@ -13,11 +13,20 @@ import '../themes/app_tokens.dart';
 // which is then saved; kept in memory for the session as well. Shared by the
 // timeline cards and the Today banner, keyed by card ID and place name.
 final placePhotoProvider =
-    FutureProvider.family<PlacePhotoResult, ({int id, String? name})>(
-      (ref, card) => ref
+    FutureProvider.family<PlacePhotoResult, ({int id, String? name})>((
+      ref,
+      card,
+    ) {
+      // Turning "Place names & photos" on tries again for every card.
+      ref.watch(
+        settingsViewModelProvider.select(
+          (settings) => settings.value?.landmarkRecognitionEnabled,
+        ),
+      );
+      return ref
           .read(placePhotoServiceProvider)
-          .loadCached(card.id, placeName: card.name),
-    );
+          .loadCached(card.id, placeName: card.name);
+    });
 
 // Saved photos are files on the phone; others still come from the web.
 ImageProvider placePhotoImage(Uri uri) => uri.scheme == 'file'

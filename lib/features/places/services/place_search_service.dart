@@ -3,6 +3,15 @@ import 'package:cloud_functions/cloud_functions.dart';
 typedef PlaceSuggestion = ({String placeId, String title, String subtitle});
 typedef FoundPlace = ({double latitude, double longitude, String address});
 
+/// A place the user picked to correct where they were.
+typedef ChosenPlace = ({
+  String? googlePlaceId,
+  String name,
+  String address,
+  double latitude,
+  double longitude,
+});
+
 /// Searches Google for a place to save, through the signed-in Cloud Function
 /// so the Places key never ships in the app.
 class PlaceSearchService {

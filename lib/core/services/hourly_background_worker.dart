@@ -6,6 +6,7 @@ import 'package:workmanager/workmanager.dart';
 
 import '../database/account_storage.dart';
 import '../database/app_database.dart';
+import '../database/database_owner.dart';
 import '../database/diary_database.dart';
 import '../database/settings_database.dart';
 import '../database/tracking_database.dart';
@@ -42,6 +43,14 @@ void backgroundTaskDispatcher() {
       await DiagnosticLogService.record('worker', 'Skipped: nobody signed in');
       return true;
     }
+    // The open app tracks, names stops and catches up summaries itself, and
+    // both having the diary open at once can hang them (see database_owner).
+    claimDatabase(DatabaseOwner.worker);
+    if (await isRunning(DatabaseOwner.app)) {
+      releaseDatabase(DatabaseOwner.worker);
+      await DiagnosticLogService.record('worker', 'Skipped: the app is open');
+      return true;
+    }
     final appDatabase = AppDatabase(
       AccountStorage(userId),
       singleInstance: false,
@@ -73,6 +82,7 @@ void backgroundTaskDispatcher() {
       return false;
     } finally {
       await appDatabase.close();
+      releaseDatabase(DatabaseOwner.worker);
       await DiagnosticLogService.record('worker', 'Background database closed');
     }
   });

@@ -6,6 +6,7 @@ import 'package:flutter_quill/flutter_quill.dart'
     show FlutterQuillLocalizations;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/database/database_owner.dart';
 import 'core/themes/startup_theme.dart';
 import 'core/themes/theme.dart';
 import 'core/services/device_fonts.dart';
@@ -19,6 +20,8 @@ import 'firebase_options.dart';
 // The app starts here: initialize Flutter/Firebase, then create Riverpod.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Before the hourly worker can start: it skips its run while the app is open.
+  claimDatabase(DatabaseOwner.app);
   await DiagnosticLogService.record(
     'app',
     'App process started; platform=${Platform.operatingSystem}',
@@ -75,6 +78,17 @@ class MainApp extends ConsumerWidget {
       darkTheme: AppTheme.dark(accentColor, fontFamily: family),
       themeMode: themeSettings.isDarkMode ? ThemeMode.dark : ThemeMode.light,
       themeAnimationDuration: Duration.zero,
+      // The text size from Personalization, on top of the phone's own.
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        final phoneScale = media.textScaler.scale(1);
+        return MediaQuery(
+          data: media.copyWith(
+            textScaler: TextScaler.linear(phoneScale * themeSettings.textScale),
+          ),
+          child: child!,
+        );
+      },
       home: const AuthenticationGate(),
     );
   }

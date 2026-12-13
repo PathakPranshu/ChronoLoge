@@ -6,6 +6,15 @@ const airportMetres = 3000;
 const stationMetres = 400;
 // Big airports have their own type; desks and kiosks inside are "airport".
 const airportTypes = ["airport", "international_airport"];
+// Even a small regional airport has thousands of reviews. A desk, kiosk or
+// shop typed "airport" (e.g. a city-centre luggage concierge) has far fewer.
+const minAirportReviews = 500;
+
+// A real airport, not a business Google filed under "airport".
+function isAirport(place) {
+  return place.primaryType === "international_airport" ||
+    (place.primaryType === "airport" && (place.userRatingCount ?? 0) >= minAirportReviews);
+}
 
 function distanceMetres(from, to) {
   const radians = Math.PI / 180;
@@ -35,7 +44,7 @@ function stopAt(point, places) {
     const metres = distanceMetres(point, place.location);
     // Only a real airport: taxi stands and airline offices list "airport"
     // among their types too.
-    if (airportTypes.includes(place.primaryType) && metres <= airportMetres) return "airport";
+    if (isAirport(place) && metres <= airportMetres) return "airport";
     if ((place.types ?? []).includes("train_station") && metres <= stationMetres) {
       stop = "station";
     }
@@ -48,7 +57,7 @@ function stopAt(point, places) {
 // Desks inside can be typed "airport" too: the most reviewed one wins.
 function airportNameAt(point, places) {
   const [airport] = places
-    .filter((place) => airportTypes.includes(place.primaryType) &&
+    .filter((place) => isAirport(place) &&
       Number.isFinite(place.location?.latitude) &&
       distanceMetres(point, place.location) <= airportMetres)
     .sort((a, b) => (b.userRatingCount ?? 0) - (a.userRatingCount ?? 0));
@@ -75,7 +84,7 @@ async function findTransitStops({ points, key, request = fetch }) {
   const area = (point) => ({ circle: { center: point, radius: airportMetres } });
   const results = await Promise.all(points.map(async (point) => {
     const stop = stopAt(point, await search(
-      "places.location,places.primaryType,places.types",
+      "places.location,places.primaryType,places.types,places.userRatingCount",
       {
         includedTypes: [...airportTypes, "train_station"],
         rankPreference: "DISTANCE",
@@ -103,4 +112,4 @@ async function findTransitStops({ points, key, request = fetch }) {
   };
 }
 
-module.exports = { airportNameAt, findTransitStops, parsePoints, stopAt };
+module.exports = { airportNameAt, findTransitStops, isAirport, parsePoints, stopAt };

@@ -9,6 +9,7 @@ class AppSettings {
   const AppSettings({
     this.isDarkMode = false,
     this.fontFamily = '',
+    this.textScale = 1.0,
     this.accentColorValue = defaultAccentColorValue,
     this.backupsEnabled = false,
     this.newsInterests = const [],
@@ -18,7 +19,7 @@ class AppSettings {
     this.automaticTrackingEnabled = true,
     this.tripMotionEnabled = false,
     this.cyclingDetectionEnabled = false,
-    this.landmarkRecognitionEnabled = false,
+    this.landmarkRecognitionEnabled = true,
     this.automaticSummariesEnabled = false,
     this.healthIntegrationEnabled = false,
     this.notificationsEnabled = false,
@@ -26,12 +27,16 @@ class AppSettings {
     this.dailyReminderHour = 20,
     this.dailyReminderMinute = 0,
     this.newPlacePromptsEnabled = false,
+    this.demoModeEnabled = false,
   });
 
   static const defaultAccentColorValue = 0xffa2391a;
 
   final bool isDarkMode;
   final String fontFamily;
+
+  /// Multiplies every text size in the app; 1.0 is the default size.
+  final double textScale;
   final int accentColorValue;
   final bool backupsEnabled;
   final List<String> newsInterests;
@@ -50,9 +55,13 @@ class AppSettings {
   final int dailyReminderMinute;
   final bool newPlacePromptsEnabled;
 
+  /// Counts a stop after 1 minute standing still instead of 5 minutes, for demos.
+  final bool demoModeEnabled;
+
   AppSettings copyWith({
     bool? isDarkMode,
     String? fontFamily,
+    double? textScale,
     int? accentColorValue,
     bool? backupsEnabled,
     List<String>? newsInterests,
@@ -70,10 +79,12 @@ class AppSettings {
     int? dailyReminderHour,
     int? dailyReminderMinute,
     bool? newPlacePromptsEnabled,
+    bool? demoModeEnabled,
   }) {
     return AppSettings(
       isDarkMode: isDarkMode ?? this.isDarkMode,
       fontFamily: fontFamily ?? this.fontFamily,
+      textScale: textScale ?? this.textScale,
       accentColorValue: accentColorValue ?? this.accentColorValue,
       backupsEnabled: backupsEnabled ?? this.backupsEnabled,
       newsInterests: newsInterests ?? this.newsInterests,
@@ -97,6 +108,7 @@ class AppSettings {
       dailyReminderMinute: dailyReminderMinute ?? this.dailyReminderMinute,
       newPlacePromptsEnabled:
           newPlacePromptsEnabled ?? this.newPlacePromptsEnabled,
+      demoModeEnabled: demoModeEnabled ?? this.demoModeEnabled,
     );
   }
 }

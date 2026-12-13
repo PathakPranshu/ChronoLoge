@@ -46,6 +46,23 @@ test("ignores a small shop whose pin is too far away", () => {
   assert.equal(matchNamedPlace(fix, [place("Corner Store", 90, "store")]), null);
 });
 
+test("a landmark further away beats a small place right next to the user", () => {
+  const match = matchNamedPlace(fix, [
+    place("Tea Stall", 5, "cafe", 12),
+    place("Birla Museum", 120, "museum", 8000),
+  ]);
+  assert.equal(match.name, "Birla Museum");
+});
+
+test("a helipad or desk filed under airport is not named", () => {
+  assert.equal(matchNamedPlace(fix, [place("Pilani helipad", 30, "airport", 15)]), null);
+  const match = matchNamedPlace(fix, [
+    place("Pilani helipad", 30, "airport", 15),
+    place("BITS Pilani", 140, "university", 6000),
+  ]);
+  assert.equal(match.name, "BITS Pilani");
+});
+
 test("prefers the well-known place when several are equally close", () => {
   const match = matchNamedPlace(fix, [
     place("Legislators' Canteen", 20, "restaurant", 40),
@@ -54,11 +71,15 @@ test("prefers the well-known place when several are equally close", () => {
   assert.equal(match.name, "Vidhana Soudha");
 });
 
-test("gives up when equally close places are equally known", () => {
+test("the more reviewed of two cafés wins, the nearer one on a tie", () => {
   assert.equal(matchNamedPlace(fix, [
-    place("Cafe A", 10, "cafe", 300),
-    place("Cafe B", 14, "cafe", 250),
-  ]), null);
+    place("Cafe A", 14, "cafe", 250),
+    place("Cafe B", 10, "cafe", 300),
+  ]).name, "Cafe B");
+  assert.equal(matchNamedPlace(fix, [
+    place("Cafe A", 14, "cafe", 300),
+    place("Cafe B", 10, "cafe", 300),
+  ]).name, "Cafe B");
 });
 
 test("skips places without a name", () => {
@@ -71,9 +92,9 @@ test("accepts fixes up to 75 m and rejects worse ones", () => {
   assert.equal(isUsableNamingFix({ latitude: 91, longitude: 0, accuracyMetres: 5 }), false);
 });
 
-test("searches all place types near the fix, nearest first", () => {
+test("searches all place types near the fix, best known first", () => {
   const body = namingSearchBody(fix);
-  assert.equal(body.rankPreference, "DISTANCE");
+  assert.equal(body.rankPreference, "POPULARITY");
   assert.equal(body.includedPrimaryTypes, undefined);
   assert.ok(body.excludedPrimaryTypes.includes("atm"));
   assert.equal(body.locationRestriction.circle.radius, 150);
@@ -134,8 +155,23 @@ test("a desk named as an airport is swapped for the airport", async () => {
   assert.equal(match.name, "Kempegowda International Airport");
 });
 
+test("a business filed under airport is not named as one", async () => {
+  const match = await identifyPlace({
+    fix,
+    key: "test-key",
+    request: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      const places = body.includedPrimaryTypes?.includes("airport")
+        ? [place("La Conciergerie Paris Airport", 900, "airport", 60)]
+        : [];
+      return { ok: true, json: async () => ({ places }) };
+    },
+  });
+  assert.equal(match, null);
+});
+
 test("an airport more than 3 km away is not where the user is", () => {
-  assert.equal(matchAirport(fix, [place("Far Airport", 3500, "airport")]), null);
+  assert.equal(matchAirport(fix, [place("Far Airport", 3500, "airport", 9000)]), null);
 });
 
 test("searches only for airports within 3 km", () => {

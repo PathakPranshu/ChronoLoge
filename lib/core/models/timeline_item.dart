@@ -25,6 +25,8 @@ class TimelineItem {
     this.eventType = '',
     this.position,
     this.visitId,
+    this.placeId,
+    this.atSavedPlace = false,
   });
 
   final int id;
@@ -47,6 +49,12 @@ class TimelineItem {
   final String eventType;
   final LatLng? position;
   final int? visitId;
+
+  /// The stop this item is at, for correcting a wrongly detected place.
+  final int? placeId;
+
+  /// At Home, Work or another saved place, whose name comes from the user.
+  final bool atSavedPlace;
 
   bool get isPlaceEvent => const {
     'day_baseline',
@@ -124,6 +132,8 @@ class TimelineItem {
       eventType: row['event_type'] as String? ?? '',
       position: mapPoint(row['map_latitude'], row['map_longitude']),
       visitId: row['visit_id'] as int?,
+      placeId: row['place_id'] as int?,
+      atSavedPlace: row['at_saved_place'] == true,
     );
   }
 }

@@ -5,10 +5,10 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/themes/app_tokens.dart';
 import '../../../core/widgets/app_layout.dart';
+import '../../../core/widgets/day_route_map.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
 import '../models/saved_place.dart';
 import '../services/place_search_service.dart';
@@ -357,12 +357,7 @@ class _SavedPlaceEditorPageState extends ConsumerState<SavedPlaceEditorPage> {
                         ],
                       ),
                     ],
-                    SimpleAttributionWidget(
-                      source: const Text('OpenStreetMap contributors'),
-                      onTap: () => launchUrl(
-                        Uri.parse('https://www.openstreetmap.org/copyright'),
-                      ),
-                    ),
+                    const MapCredit(),
                   ],
                 ),
               ),

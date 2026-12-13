@@ -1,14 +1,18 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../core/database/database_providers.dart';
 import '../../../core/services/background_location_service.dart';
 import '../../../core/services/android_background_health_service.dart';
 import '../../../core/services/diagnostic_log_service.dart';
+import '../../../core/services/sample_week_seeder.dart';
 import '../../../core/themes/app_tokens.dart';
 import '../../../core/widgets/app_layout.dart';
 import '../../authentication/viewmodels/authentication_view_model.dart';
 import '../../authentication/views/authentication_page.dart';
+import '../../entries/viewmodels/entries_view_model.dart';
 import '../../entries/viewmodels/trash_view_model.dart';
 import '../../entries/views/trash_page.dart';
 import '../../integrations/health/viewmodels/health_integration_view_model.dart';
@@ -142,14 +146,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         icon: Icons.extension_outlined,
                         page: const _HealthIntegrationCard(),
                       ),
-                      _SettingsNavRow(
-                        title: 'News interests',
-                        detail: settings.newsInterests.isEmpty
-                            ? 'Choose topics'
-                            : settings.newsInterests.join(' · '),
-                        icon: Icons.newspaper_outlined,
-                        page: const _NewsInterestsCard(),
-                      ),
                       const SectionHeading('Privacy & data'),
                       const _SettingsNavRow(
                         title: 'Privacy & security',
@@ -160,16 +156,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       _SettingsNavRow(
                         title: 'Storage',
                         detail: settings.backupsEnabled
-                            ? 'Cloud backups on · Trash'
-                            : 'Cloud backups off · Trash',
+                            ? 'Cloud backups on · Trash · Diagnostics'
+                            : 'Cloud backups off · Trash · Diagnostics',
                         icon: Icons.storage_outlined,
                         page: const _StorageSettings(),
-                      ),
-                      const _SettingsNavRow(
-                        title: 'Diagnostics',
-                        detail: 'Tracking logs and device checks',
-                        icon: Icons.bug_report_outlined,
-                        page: _DiagnosticsCard(),
                       ),
                       const SizedBox(height: AppSpacing.md),
                     ],
@@ -316,6 +306,12 @@ class _PersonalizationCard extends ConsumerWidget {
         ),
         Card(child: AppFontSetting(selected: settings.fontFamily)),
         Card(
+          child: _TextSizeSetting(
+            scale: settings.textScale,
+            onChanged: settingsController.setTextScale,
+          ),
+        ),
+        Card(
           child: Padding(
             padding: const EdgeInsets.all(AppSpacing.lg),
             child: Column(
@@ -381,6 +377,67 @@ class _PersonalizationCard extends ConsumerWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// A slider for the size of all text in the app, from 90% to 150%.
+class _TextSizeSetting extends StatelessWidget {
+  const _TextSizeSetting({required this.scale, required this.onChanged});
+
+  final double scale;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final percent = (scale * 100).round();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.lg,
+        AppSpacing.lg,
+        AppSpacing.sm,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('Text size', style: theme.textTheme.bodyLarge),
+              ),
+              Text('$percent%', style: theme.textTheme.bodyMedium),
+            ],
+          ),
+          Row(
+            children: [
+              const Text('A', style: TextStyle(fontSize: 13)),
+              Expanded(
+                child: Slider(
+                  value: scale.clamp(0.9, 1.5),
+                  min: 0.9,
+                  max: 1.5,
+                  divisions: 6,
+                  label: '$percent%',
+                  semanticFormatterCallback: (value) =>
+                      'Text size ${(value * 100).round()} percent',
+                  onChanged: onChanged,
+                ),
+              ),
+              const Text('A', style: TextStyle(fontSize: 22)),
+            ],
+          ),
+          if (scale != 1.0)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => onChanged(1.0),
+                child: const Text('Reset to default'),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -498,55 +555,30 @@ class _AutomaticDiarySettings extends ConsumerWidget {
         const _BackgroundLocationCard(),
         Card(
           child: SwitchListTile.adaptive(
-            secondary: const Icon(Icons.directions_outlined),
-            title: const Text('Improve travel detection'),
-            subtitle: const Text(
-              'Use your phone’s motion activity to recognize walking, cycling (when on), or vehicle trips.',
-            ),
-            value: settings.tripMotionEnabled,
-            onChanged: (enabled) async {
-              final messenger = ScaffoldMessenger.of(context);
-              final viewModel = ref.read(settingsViewModelProvider.notifier);
-              try {
-                if (!await viewModel.setTripMotionEnabled(enabled) &&
-                    messenger.mounted) {
-                  messenger.showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Motion access is unavailable. Trips will use GPS.',
-                      ),
-                    ),
-                  );
-                }
-              } catch (_) {
-                if (messenger.mounted) {
-                  messenger.showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Could not save the travel detection setting.',
-                      ),
-                    ),
-                  );
-                }
-              }
-            },
-          ),
-        ),
-        Card(
-          child: SwitchListTile.adaptive(
             secondary: const Icon(Icons.directions_bike_outlined),
             title: const Text('Detect cycling'),
             subtitle: const Text(
-              'Label bike rides as Cycling. Slow traffic moves at bike pace, '
-              'so a car ride may now and then show as Cycling too.',
+              'Label bike rides as Cycling, using your phone’s motion sensor '
+              'to tell a bike from slow traffic. Walking, driving and flights '
+              'are detected either way.',
             ),
             value: settings.cyclingDetectionEnabled,
             onChanged: (enabled) async {
               final messenger = ScaffoldMessenger.of(context);
               try {
-                await ref
-                    .read(settingsViewModelProvider.notifier)
-                    .setCyclingDetectionEnabled(enabled);
+                if (!await ref
+                        .read(settingsViewModelProvider.notifier)
+                        .setCyclingDetectionEnabled(enabled) &&
+                    messenger.mounted) {
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Motion access is unavailable. Bike rides will be '
+                        'spotted from GPS speed only.',
+                      ),
+                    ),
+                  );
+                }
               } catch (_) {
                 if (messenger.mounted) {
                   messenger.showSnackBar(
@@ -562,7 +594,7 @@ class _AutomaticDiarySettings extends ConsumerWidget {
         Card(
           child: SwitchListTile.adaptive(
             secondary: const Icon(Icons.place_outlined),
-            title: const Text('Neighbourhoods'),
+            title: const Text('Place names & photos'),
             subtitle: const Text(
               'Name the places you stop at, like shops, cafés, schools and '
               'landmarks, and spot flights and train journeys. Stop '
@@ -604,6 +636,8 @@ class _AutomaticDiarySettings extends ConsumerWidget {
                   },
           ),
         ),
+        // Topics for the news snippet in AI summaries, automatic or manual.
+        const _NewsInterestsCard(),
       ],
     );
   }
@@ -644,8 +678,13 @@ class _NewsInterestsCardState extends ConsumerState<_NewsInterestsCard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(
+              'News interests',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: AppSpacing.xs),
             const Text(
-              'Add topics for the news snippet in automatic diary summaries.',
+              'Topics for a short news snippet at the end of AI summaries.',
             ),
             const SizedBox(height: AppSpacing.lg),
             TextField(
@@ -700,7 +739,7 @@ class _SecuritySettings extends ConsumerWidget {
   }
 }
 
-/// Cloud backups and the trash together.
+/// Cloud backups, the trash and the diagnostic log together.
 class _StorageSettings extends ConsumerWidget {
   const _StorageSettings();
 
@@ -721,6 +760,26 @@ class _StorageSettings extends ConsumerWidget {
                 MaterialPageRoute(builder: (context) => const TrashPage()),
               );
             },
+          ),
+        ),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.bug_report_outlined),
+            title: const Text('Diagnostics'),
+            subtitle: const Text('Tracking logs and device checks'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => const AppPage(
+                  title: 'Diagnostics',
+                  children: [
+                    _DemoModeCard(),
+                    if (kDebugMode) _SampleWeekCard(),
+                    _DiagnosticsCard(),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ],
@@ -943,37 +1002,25 @@ class _NotificationsCard extends ConsumerWidget {
           ),
         ),
         if (preferences.enabled) ...[
-          // The reminder and its time stay together in one card.
+          // One row: the switch turns the reminder on, the row sets its time.
           Card(
-            child: Column(
-              children: [
-                SwitchListTile.adaptive(
-                  secondary: const Icon(Icons.edit_calendar_outlined),
-                  title: const Text('Daily diary reminder'),
-                  subtitle: const Text('Remind me to finish today\'s entry'),
-                  value: preferences.dailyEnabled,
-                  onChanged: (value) => ref
-                      .read(notificationViewModelProvider.notifier)
-                      .setDailyReminderEnabled(value),
-                ),
-                ListTile(
-                  enabled: preferences.dailyEnabled,
-                  leading: const Icon(Icons.schedule_outlined),
-                  title: const Text('Reminder time'),
-                  trailing: Text(
-                    timeLabel,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: preferences.dailyEnabled
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).disabledColor,
-                    ),
-                  ),
-                  onTap: preferences.dailyEnabled
-                      ? () => _pickReminderTime(context, ref, reminderTime)
-                      : null,
-                ),
-              ],
+            child: ListTile(
+              leading: const Icon(Icons.edit_calendar_outlined),
+              title: const Text('Daily diary reminder'),
+              subtitle: Text(
+                preferences.dailyEnabled
+                    ? 'Every day at $timeLabel · tap to change'
+                    : 'Remind me to finish today\'s entry',
+              ),
+              trailing: Switch.adaptive(
+                value: preferences.dailyEnabled,
+                onChanged: (value) => ref
+                    .read(notificationViewModelProvider.notifier)
+                    .setDailyReminderEnabled(value),
+              ),
+              onTap: preferences.dailyEnabled
+                  ? () => _pickReminderTime(context, ref, reminderTime)
+                  : null,
             ),
           ),
           Card(
@@ -1186,6 +1233,92 @@ class _CloudBackupCard extends ConsumerWidget {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
+  }
+}
+
+// For demos with simulated location jumps: stops show up after 1 minute.
+class _DemoModeCard extends ConsumerWidget {
+  const _DemoModeCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final enabled =
+        ref.watch(settingsViewModelProvider).value?.demoModeEnabled ?? false;
+    return Card(
+      child: SwitchListTile.adaptive(
+        secondary: const Icon(Icons.slideshow_outlined),
+        title: const Text('Demo mode'),
+        subtitle: const Text(
+          'Count a stop after 1 minute standing still instead of 5 '
+          'minutes, so location jumps show up quickly. Turn it off for real '
+          'use, or traffic lights will show up as visits.',
+        ),
+        value: enabled,
+        onChanged: ref
+            .read(settingsViewModelProvider.notifier)
+            .setDemoModeEnabled,
+      ),
+    );
+  }
+}
+
+// Debug builds only: fills the last seven days with sample Bangalore days,
+// for demos and screenshots.
+class _SampleWeekCard extends ConsumerStatefulWidget {
+  const _SampleWeekCard();
+
+  @override
+  ConsumerState<_SampleWeekCard> createState() => _SampleWeekCardState();
+}
+
+class _SampleWeekCardState extends ConsumerState<_SampleWeekCard> {
+  bool _adding = false;
+
+  Future<void> _addWeek() async {
+    setState(() => _adding = true);
+    try {
+      final result = await SampleWeekSeeder(
+        ref.read(diaryDatabaseProvider),
+        ref.read(trackingDatabaseProvider),
+      ).addLastWeek();
+      ref.invalidate(entriesViewModelProvider);
+      final skipped = result.skipped.isEmpty
+          ? ''
+          : ' Skipped ${result.skipped.join(', ')}: they already have entries.';
+      _show('Added ${result.added.length} sample days.$skipped');
+    } catch (_) {
+      _show('Could not add the sample week.');
+    } finally {
+      if (mounted) setState(() => _adding = false);
+    }
+  }
+
+  void _show(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.date_range_outlined),
+        title: const Text('Add a sample week'),
+        subtitle: const Text(
+          'Fills the last 7 days with made-up Bangalore days: stops, '
+          'drives, walks, weather and notes. Days that already have '
+          'entries are skipped.',
+        ),
+        trailing: _adding
+            ? const SizedBox.square(
+                dimension: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : null,
+        onTap: _adding ? null : _addWeek,
+      ),
+    );
   }
 }
 

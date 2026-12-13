@@ -28,8 +28,9 @@ class PlaceNamer {
   final SettingsDatabase _settings;
 
   Future<bool> isEnabled() async =>
-      await _settings.getSetting(DiarySettingsKeys.landmarkRecognition) ==
-      'true';
+      // On unless the user turned it off.
+      await _settings.getSetting(DiarySettingsKeys.landmarkRecognition) !=
+      'false';
 
   /// The name for a stop, or null. [googleOnly] skips the area fallback, for
   /// spots that are already labelled with their area.
@@ -151,8 +152,14 @@ class PlaceNamer {
         level: NeighbourhoodLevel.landmark,
         description: (place['summary'] ?? place['typeLabel'] ?? '') as String,
       );
-    } catch (_) {
-      return null; // Offline or over the daily limit: try again later.
+    } catch (error) {
+      // Offline or over the daily limit: try again later.
+      await DiagnosticLogService.record(
+        'tracking',
+        'Place naming failed',
+        error: error,
+      );
+      return null;
     }
   }
 

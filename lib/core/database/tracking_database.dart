@@ -80,6 +80,8 @@ class TrackingDatabase {
     required double longitude,
     required String locationLabel,
     double? accuracyMetres,
+    Neighbourhood? neighbourhood,
+    String? googlePlaceId,
   }) async {
     return (await _db).insert(LocationSnapshotsTable.name, {
       LocationSnapshotsTable.recordedAt: _time(recordedAt),
@@ -87,6 +89,8 @@ class TrackingDatabase {
       LocationSnapshotsTable.longitude: longitude,
       LocationSnapshotsTable.locationLabel: locationLabel.trim(),
       LocationSnapshotsTable.accuracyMetres: accuracyMetres,
+      LocationSnapshotsTable.neighbourhood: neighbourhood?.encode(),
+      LocationSnapshotsTable.googlePlaceId: googlePlaceId,
     });
   }
 
@@ -130,8 +134,8 @@ class TrackingDatabase {
     );
   }
 
-  /// Saves a stay's name, unless the user named the place themselves or it
-  /// already has Google's name and this one is only an area.
+  /// Saves a stay's name, unless the user named or corrected the place
+  /// themselves or it already has Google's name and this one is only an area.
   Future<bool> savePlaceName(int placeId, Neighbourhood name) async {
     final db = await _db;
     final updated = await db.update(
@@ -139,6 +143,7 @@ class TrackingDatabase {
       {PlacesTable.neighbourhood: name.encode()},
       where:
           '${PlacesTable.id} = ? AND ${PlacesTable.isUserNamed} = 0 AND '
+          '${PlacesTable.isConfirmed} = 0 AND '
           '(${PlacesTable.neighbourhood} IS NULL OR ?)',
       whereArgs: [placeId, name.isLandmark ? 1 : 0],
     );
@@ -156,6 +161,46 @@ class TrackingDatabase {
     return true;
   }
 
+  /// The user picked where a stop really was: the place takes that name and
+  /// spot, and its cards show that place's photo. Confirmed places keep the
+  /// user's choice when Google names the stop again. False for a saved place
+  /// (Home, Work…), which is edited in Saved places instead.
+  Future<bool> correctPlace(
+    int placeId, {
+    required Neighbourhood name,
+    required double latitude,
+    required double longitude,
+    required String? googlePlaceId,
+  }) async {
+    final db = await _db;
+    return db.transaction((txn) async {
+      final updated = await txn.update(
+        PlacesTable.name,
+        {
+          PlacesTable.neighbourhood: name.encode(),
+          PlacesTable.latitude: latitude,
+          PlacesTable.longitude: longitude,
+          PlacesTable.isConfirmed: 1,
+        },
+        where: '${PlacesTable.id} = ? AND ${PlacesTable.isUserNamed} = 0',
+        whereArgs: [placeId],
+      );
+      if (updated == 0) return false;
+      await txn.rawUpdate(
+        'UPDATE ${LocationSnapshotsTable.name} SET '
+        '${LocationSnapshotsTable.googlePlaceId} = ?, '
+        '${LocationSnapshotsTable.latitude} = ?, '
+        '${LocationSnapshotsTable.longitude} = ? '
+        'WHERE ${LocationSnapshotsTable.id} IN ('
+        'SELECT ${DiaryTimelineItemsTable.locationSnapshotId} '
+        'FROM ${DiaryTimelineItemsTable.name} '
+        'WHERE ${DiaryTimelineItemsTable.placeId} = ?)',
+        [googlePlaceId, latitude, longitude, placeId],
+      );
+      return true;
+    });
+  }
+
   Future<bool> saveSnapshotName(int snapshotId, Neighbourhood name) async {
     final updated = await (await _db).update(
       LocationSnapshotsTable.name,
@@ -167,7 +212,8 @@ class TrackingDatabase {
     return updated > 0;
   }
 
-  /// The day's stays and still-standing location updates with no name yet.
+  /// The day's stays, still-standing location updates and "Day started"
+  /// spots with no name yet.
   Future<List<TrackingRow>> getUnnamedStops(String date) async {
     return (await _db).rawQuery(
       '''
@@ -182,7 +228,8 @@ class TrackingDatabase {
       SELECT NULL, location.id, location.latitude, location.longitude, location.accuracy_m
       FROM ${DiaryTimelineItemsTable.name} timeline
       JOIN ${LocationSnapshotsTable.name} location ON location.id = timeline.location_snapshot_id
-      WHERE timeline.entry_date = ? AND timeline.event_type = 'location_change'
+      WHERE timeline.entry_date = ?
+        AND timeline.event_type IN ('location_change', 'day_baseline')
         AND timeline.place_id IS NULL AND location.neighbourhood IS NULL
         AND location.accuracy_m IS NOT NULL
       LIMIT 6

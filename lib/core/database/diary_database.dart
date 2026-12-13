@@ -58,10 +58,30 @@ class DiaryDatabase {
   static const _placePhotoAccuracy =
       'location.${LocationSnapshotsTable.accuracyMetres}';
 
+  // "Day started" counts too: on a day spent where the last one ended, it is
+  // the only card at the place, and the Today banner uses its photo.
+  // An item's location. "Day started" at a place reached the day before has
+  // none of its own: it uses the one saved on arriving there, and so shows
+  // the arrival card's photo without looking it up again.
+  static const _itemSnapshotId =
+      '''
+    COALESCE(
+      timeline.${DiaryTimelineItemsTable.locationSnapshotId},
+      CASE WHEN timeline.${DiaryTimelineItemsTable.eventType} = 'day_baseline' THEN (
+        SELECT arrival.${DiaryTimelineItemsTable.locationSnapshotId}
+        FROM ${DiaryTimelineItemsTable.name} arrival
+        WHERE arrival.${DiaryTimelineItemsTable.visitId} = timeline.${DiaryTimelineItemsTable.visitId}
+          AND arrival.${DiaryTimelineItemsTable.locationSnapshotId} IS NOT NULL
+        ORDER BY arrival.${DiaryTimelineItemsTable.occurredAt}
+        LIMIT 1
+      ) END
+    )
+  ''';
+
   static const _placePhotoStop =
       '''
     timeline.${DiaryTimelineItemsTable.source} = 'automatic'
-    AND timeline.${DiaryTimelineItemsTable.eventType} IN ('arrival', 'new_place', 'location_change')
+    AND timeline.${DiaryTimelineItemsTable.eventType} IN ('arrival', 'new_place', 'location_change', 'day_baseline')
     AND COALESCE(place.${PlacesTable.isUserNamed}, 0) = 0
   ''';
   // Creates a diary data-access layer backed by the shared app database.
@@ -496,6 +516,20 @@ class DiaryDatabase {
   // text lives in text_data; on an automatic item the user's words go to
   // user_note so the automatic text is kept. A note given a new time
   // ([movedTo]) also takes the place and weather recorded at that time.
+  /// Points one note or automatic update at a location the user picked.
+  Future<void> setTimelineItemLocation(
+    int itemId,
+    int locationSnapshotId,
+  ) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      DiaryTimelineItemsTable.name,
+      {DiaryTimelineItemsTable.locationSnapshotId: locationSnapshotId},
+      where: '${DiaryTimelineItemsTable.id} = ?',
+      whereArgs: [itemId],
+    );
+  }
+
   Future<void> updateTimelineItem(
     int id, {
     required String date,
@@ -624,14 +658,14 @@ class DiaryDatabase {
           THEN place.${PlacesTable.nameColumn}
         END AS saved_name,
         COALESCE(place.${PlacesTable.isUserNamed}, 0) AS at_saved_place,
-        -- A visit waits for its name: until Google answers, the card only
-        -- has the area's name, and the photo would be of the area.
+        -- Every stop with a location tries for a photo; the card shows none
+        -- only when Google has nothing. A visit waits for its name: until
+        -- Google answers, the card only has the area's name, and the photo
+        -- would be of the area.
         CASE WHEN $_placePhotoStop AND (
           timeline.${DiaryTimelineItemsTable.placeId} IS NULL OR
           place.${PlacesTable.neighbourhood} IS NOT NULL
-        ) THEN
-          location.${LocationSnapshotsTable.googlePlaceId} IS NOT NULL OR
-          $_placePhotoAccuracy BETWEEN 0.01 AND 35
+        ) THEN location.${LocationSnapshotsTable.id} IS NOT NULL
         END AS can_load_place_photo,
         trip.${TripsTable.transportMode} AS transport_mode,
         COALESCE(weather.${WeatherSnapshotsTable.weatherLabel}, '')
@@ -641,8 +675,7 @@ class DiaryDatabase {
         ON entry.${DiaryEntriesTable.date} =
            timeline.${DiaryTimelineItemsTable.entryDate}
       LEFT JOIN ${LocationSnapshotsTable.name} location
-        ON location.${LocationSnapshotsTable.id} =
-           timeline.${DiaryTimelineItemsTable.locationSnapshotId}
+        ON location.${LocationSnapshotsTable.id} = $_itemSnapshotId
       LEFT JOIN ${PlacesTable.name} place
         ON place.${PlacesTable.id} = timeline.${DiaryTimelineItemsTable.placeId}
       LEFT JOIN ${VisitsTable.name} visit
@@ -757,7 +790,7 @@ class DiaryDatabase {
       JOIN ${DiaryEntriesTable.name} entry
         ON entry.${DiaryEntriesTable.date} = timeline.${DiaryTimelineItemsTable.entryDate}
       JOIN ${LocationSnapshotsTable.name} location
-        ON location.${LocationSnapshotsTable.id} = timeline.${DiaryTimelineItemsTable.locationSnapshotId}
+        ON location.${LocationSnapshotsTable.id} = $_itemSnapshotId
       LEFT JOIN ${PlacesTable.name} place
         ON place.${PlacesTable.id} = timeline.${DiaryTimelineItemsTable.placeId}
       WHERE timeline.${DiaryTimelineItemsTable.id} = ?

@@ -96,7 +96,13 @@ class BackgroundLocationService {
 
   static const _stayRadius = 120.0;
   static const _moveDistance = 220.0;
-  static const _stayTime = Duration(minutes: 5);
+  // How long the user must stay within 120 m for it to count as a stop.
+  // Demo mode shortens the wait so location jumps show up quickly, and
+  // tightens the circle to 30 m: walking covers 120 m in about 90 seconds,
+  // so a short wait in a wide circle turned every walk into stops.
+  static const _normalStayTime = Duration(minutes: 5);
+  static const _demoStayTime = Duration(minutes: 1);
+  static const _demoStayRadius = 30.0;
   static const _weatherInterval = Duration(hours: 1);
   static const _weatherRetry = Duration(minutes: 10);
 
@@ -114,6 +120,8 @@ class BackgroundLocationService {
   Future<void> _processing = Future.value();
   Future<BackgroundTrackingStatus>? _starting;
   Timer? _stayTimer;
+  Duration _stayTime = _normalStayTime;
+  double _stayCircle = _stayRadius;
   Timer? _weatherTimer;
   TrackingRow? _visit;
   TrackingRow? _trip;
@@ -213,6 +221,7 @@ class BackgroundLocationService {
         _emit(_activeStatus);
       });
       await syncTripMotion();
+      await syncDemoMode();
       unawaited(checkWeatherNow());
       _log('Tracker started; mode=${_mode.name}');
       return _emit(_activeStatus);
@@ -311,6 +320,14 @@ class BackgroundLocationService {
     _trip = await _tracking.getActiveTrip();
   }
 
+  /// Reads the demo mode setting, which shortens the wait before a stop.
+  Future<void> syncDemoMode() async {
+    final demo =
+        await _settings.getSetting(DiarySettingsKeys.demoMode) == 'true';
+    _stayTime = demo ? _demoStayTime : _normalStayTime;
+    _stayCircle = demo ? _demoStayRadius : _stayRadius;
+  }
+
   /// Turns the "travel mode" motion sensor on or off to match the setting.
   Future<void> syncTripMotion() async {
     if (!Platform.isAndroid) return;
@@ -319,9 +336,17 @@ class BackgroundLocationService {
     );
   }
 
-  Future<DateTime?> _tripMotionStart() async => DateTime.tryParse(
-    await _settings.getSetting(DiarySettingsKeys.tripMotionStart) ?? '',
-  );
+  // The motion sensor is only used to spot bike rides, so it is only on
+  // with cycling detection; walking, driving and flights come from GPS.
+  Future<DateTime?> _tripMotionStart() async {
+    if (await _settings.getSetting(DiarySettingsKeys.cyclingDetection) !=
+        'true') {
+      return null;
+    }
+    return DateTime.tryParse(
+      await _settings.getSetting(DiarySettingsKeys.tripMotionStart) ?? '',
+    );
+  }
 
   /// Opens the system page that can fix location access.
   Future<void> openRelevantSettings() async {
@@ -541,14 +566,15 @@ class BackgroundLocationService {
     return lastNear;
   }
 
-  // A stay starts after 5 minutes within 120 m.
+  // A stay starts after 5 minutes within 120 m (1 minute within 30 m in
+  // demo mode).
   Future<void> _checkStay(Position p) async {
     final stay = _stay;
     if (p.speed > 2.5) {
       _stayTimer?.cancel();
       _stay = null;
     } else if (stay == null ||
-        _metres(stay.latitude, stay.longitude, p) > _stayRadius) {
+        _metres(stay.latitude, stay.longitude, p) > _stayCircle) {
       _startStay(p);
     } else {
       stay.add(p);
@@ -705,6 +731,14 @@ class BackgroundLocationService {
       end.longitude,
     );
     if (metres < 20000) return null;
+    final time = stay.arrivedAt.difference(
+      DateTime.parse(trip[TripsTable.startedAt]! as String),
+    );
+    // A jump no plane could make: no flight, and no airports to look up.
+    if (isLocationJump(metres: metres, time: time)) {
+      _log('Long trip: ${(metres / 1000).round()} km, location jump');
+      return null;
+    }
     final points = [
       start,
       ...tripPauses(samples, [start, end]),
@@ -713,9 +747,7 @@ class BackgroundLocationService {
     final (:stops, :airports) = await _namer.transitStops(points);
     final transport = classifyLongTrip(
       metres: metres,
-      time: stay.arrivedAt.difference(
-        DateTime.parse(trip[TripsTable.startedAt]! as String),
-      ),
+      time: time,
       stops: stops,
     );
     // A flight leaves from and lands at airports, whatever small business
@@ -932,16 +964,31 @@ class BackgroundLocationService {
       int? snapshotId;
       if (visit == null) {
         final latest = await _diary.getLatestTimelineLocation(date);
-        snapshotId =
-            latest != null &&
-                _metres(latest.latitude, latest.longitude, p) <= _moveDistance
-            ? latest.snapshotId
-            : await _tracking.addLocationSnapshot(
-                recordedAt: now,
-                latitude: p.latitude,
-                longitude: p.longitude,
-                locationLabel: await _areaLabel(p.latitude, p.longitude),
-              );
+        if (latest != null &&
+            _metres(latest.latitude, latest.longitude, p) <= _moveDistance) {
+          snapshotId = latest.snapshotId;
+        } else {
+          // "Day started" before any visit: a precise fix gets named by
+          // Google like an arrival, so the card has the place's photo.
+          final nameIt = needsBaseline && p.accuracy > 0 && p.accuracy <= 35;
+          snapshotId = await _tracking.addLocationSnapshot(
+            recordedAt: now,
+            latitude: p.latitude,
+            longitude: p.longitude,
+            locationLabel: await _areaLabel(p.latitude, p.longitude),
+            accuracyMetres: nameIt ? p.accuracy : null,
+          );
+          if (nameIt) {
+            _nameLater(
+              _namer.nameSnapshot(
+                snapshotId,
+                p.latitude,
+                p.longitude,
+                p.accuracy,
+              ),
+            );
+          }
+        }
       }
       // "Day started" takes the location's own time so it comes first.
       final fixAt = p.timestamp.toLocal();
