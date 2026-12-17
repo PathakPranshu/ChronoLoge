@@ -57,17 +57,6 @@ class MoodSelectorViewModel extends Notifier<MoodSelectorState> {
       DiaryMood.values.length - 1,
     );
 
-    // Infinite scroll
-    /*
-    final nextIndex;
-    if ((state.selectedMood.index + delta) > DiaryMood.values.length) {
-      nextIndex = 0;
-    } else if ((state.selectedMood.index + delta) < 0) {
-      nextIndex = DiaryMood.values.length - 1;
-    } else {
-      nextIndex = state.selectedMood.index + delta;
-    } */
-
     final nextMood = DiaryMood.values[nextIndex];
     if (nextMood == state.selectedMood) return false;
 

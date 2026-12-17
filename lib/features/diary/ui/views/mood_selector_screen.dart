@@ -1,12 +1,13 @@
 import 'package:chronologe/core/utils/gradient_rotation_matrix.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../core/utils/large_button.dart';
 import '../../shared/diary_mood.dart';
-import 'widgets/mood_face_icon.dart';
+import '../../shared/widgets/mood_face_icon.dart';
 import '../viewmodels/mood_selector_viewmodel.dart';
 
 class MoodSelectorScreen extends ConsumerStatefulWidget {
@@ -45,10 +46,20 @@ class _MoodSelectorScreenState extends ConsumerState<MoodSelectorScreen> {
     });
   }
 
+
+  /// Platform Specific Haptic Feedback for [mood] Changes
+  void _triggerMoodHaptics() {
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      HapticFeedback.selectionClick();
+    } else {
+      HapticFeedback.vibrate();
+    }
+  }
+
   void _onSelectMood(DiaryMood mood) {
     final current = ref.read(moodSelectorViewModelProvider).selectedMood;
     if (current == mood) return;
-    HapticFeedback.vibrate();
+    _triggerMoodHaptics();
     ref.read(moodSelectorViewModelProvider.notifier).selectMood(mood);
   }
 
@@ -61,7 +72,7 @@ class _MoodSelectorScreenState extends ConsumerState<MoodSelectorScreen> {
         .read(moodSelectorViewModelProvider.notifier)
         .stepMood(delta);
     if (changed) {
-      HapticFeedback.vibrate();
+      _triggerMoodHaptics();
     }
   }
 
@@ -170,11 +181,11 @@ class _MoodSelectorScreenState extends ConsumerState<MoodSelectorScreen> {
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             MoodFaceIcon(
-                                mood: selectedMood,
-                                size: 164,
-                                showCircle: true,
-                                iconPadding: const EdgeInsets.all(32),
-                              ),
+                              mood: selectedMood,
+                              size: 164,
+                              showCircle: true,
+                              iconPadding: const EdgeInsets.all(32),
+                            ),
                           ],
                         ),
                       ),
@@ -282,22 +293,27 @@ class _MoodPillBar extends StatelessWidget {
                   button: true,
                   selected: isSelected,
                   label: mood.label,
-                  child: InkResponse(
-                    onTap: enabled ? () => onSelect(mood) : null,
-                    radius: 26,
-                    child: SizedBox(
-                      height: 48,
-                      child: Center(
-                        child: AnimatedScale(
-                          duration: const Duration(milliseconds: 180),
-                          curve: Curves.easeOut,
-                          scale: isSelected ? 1.15 : 1.0,
-                          child: MoodFaceIcon(
-                            mood: mood,
-                            size: 28,
-                            showCircle: false,
-                            usePillIcon: true,
-                            iconColorOverride: iconColor,
+                  child: Tooltip(
+                    message: mood.label,
+                    excludeFromSemantics: true,
+                    preferBelow: false,
+                    child: InkResponse(
+                      onTap: enabled ? () => onSelect(mood) : null,
+                      radius: 26,
+                      child: SizedBox(
+                        height: 48,
+                        child: Center(
+                          child: AnimatedScale(
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOut,
+                            scale: isSelected ? 1.15 : 1.0,
+                            child: MoodFaceIcon(
+                              mood: mood,
+                              size: 28,
+                              showCircle: false,
+                              usePillIcon: true,
+                              iconColorOverride: iconColor,
+                            ),
                           ),
                         ),
                       ),
