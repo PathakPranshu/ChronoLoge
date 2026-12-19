@@ -8,10 +8,14 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
   return AuthRepository(userDatabase: ref.read(userDatabaseProvider));
 });
 
+final firebaseAuthProvider = Provider<FirebaseAuth>((ref) {
+  return FirebaseAuth.instance;
+});
+
 final authStateProvider = StreamProvider<User?>((ref) {
-  return ref.watch(authRepositoryProvider).authStateChanges;
+  return ref.watch(firebaseAuthProvider).authStateChanges();
 });
 
 final userChangesProvider = StreamProvider<User?>((ref) {
-  return ref.watch(authRepositoryProvider).userChanges;
+  return ref.watch(firebaseAuthProvider).userChanges();
 });

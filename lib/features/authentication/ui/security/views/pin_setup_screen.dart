@@ -188,7 +188,6 @@ class PinSetupScreen extends ConsumerWidget {
                                   final success = await notifier
                                       .finalizeSetup();
                                   if (success) {
-                                    print("sucess ${ref.read(sessionUnlockedProvider)}");
                                     sessionNotifier.unlock();
                                   }
                                 }

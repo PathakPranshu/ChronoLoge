@@ -19,12 +19,11 @@ class AuthRepository {
     GoogleSignIn? googleSignIn,
     LocalAuthentication? localAuth,
     SecureStorageService? secureStorage,
-    UserDatabase? userDatabase,
+    this._userDatabase,
   }) : _firebaseAuth = firebaseAuth ?? FirebaseAuth.instance,
        _googleSignIn = googleSignIn ?? GoogleSignIn.instance,
        _localAuth = localAuth ?? LocalAuthentication(),
-       _secureStorage = secureStorage ?? SecureStorageService(),
-       _userDatabase = userDatabase;
+       _secureStorage = secureStorage ?? SecureStorageService();
 
   /// Stream to listen to auth state changes (logged in or logged out)
   Stream<User?> get authStateChanges => _firebaseAuth.authStateChanges();
