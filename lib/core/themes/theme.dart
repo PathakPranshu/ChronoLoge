@@ -56,7 +56,8 @@ class CustomTheme {
         surfaceContainerHigh: Color(0xfffae3de),
         surfaceContainerHighest: Color(0xfff4ded8),
       ),
-      extensions: const <ThemeExtension<dynamic>>[MoodColors.light]
+      filledButtonTheme: FilledButtonThemeData(style: bouncyButtonStyle()),
+      extensions: const <ThemeExtension<dynamic>>[MoodColors.light],
     );
   }
 
@@ -112,7 +113,27 @@ class CustomTheme {
         surfaceContainerHigh: Color(0xff342724),
         surfaceContainerHighest: Color(0xff3f322e),
       ),
-      extensions: const <ThemeExtension<dynamic>>[MoodColors.dark]
+      filledButtonTheme: FilledButtonThemeData(style: bouncyButtonStyle()),
+      extensions: const <ThemeExtension<dynamic>>[MoodColors.dark],
+    );
+  }
+
+  // Bouncy Button effect
+  static ButtonStyle bouncyButtonStyle() {
+    Widget scaleBuilder(BuildContext context, Set<WidgetState> states, Widget? child) {
+      final bool isPressed = states.contains(WidgetState.pressed);
+
+      return AnimatedScale(
+        scale: isPressed ? 0.96 : 1.0,
+        duration: Duration(milliseconds: isPressed ? 100 : 250),
+        curve: isPressed ? Curves.easeOutCubic : Curves.easeOutBack,
+        child: child,
+      );
+    }
+
+    return ButtonStyle(
+      backgroundBuilder: scaleBuilder,
+      foregroundBuilder: scaleBuilder,
     );
   }
 
@@ -152,4 +173,3 @@ class CustomTheme {
     );
   }
 }
-

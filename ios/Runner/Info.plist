@@ -66,5 +66,11 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>ChronoLoge needs photo library access to attach photos to your diary entries.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>ChronoLoge needs camera access to capture photos for your diary entries.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>ChronoLoge needs microphone access to record private voice memos for your diary.</string>
 </dict>
 </plist>

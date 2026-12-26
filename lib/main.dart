@@ -2,6 +2,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/services/media_encryption_service.dart';
 import 'features/settings/shared/providers/theme_mode_provider.dart';
 import 'core/notifications/notification_service.dart';
 import 'features/settings/shared/providers/notification_settings_provider.dart';
@@ -15,6 +16,8 @@ Future<void> main() async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
   await NotificationService.instance.initialize();
+
+  await MediaEncryptionService.cleanupTempDecryptedMedia();
 
   runApp(ProviderScope(child: const MainApp()));
 }

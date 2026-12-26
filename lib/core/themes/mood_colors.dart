@@ -71,12 +71,12 @@ class MoodColors extends ThemeExtension<MoodColors> {
     sad: MoodColorSet(
       iconColor: Color(0xff723601),
       backgroundColor: Color(0xffFF9142),
-      glowColor: Color(0xffFFDEB1),
+      glowColor: Color.fromARGB(255, 255, 197, 168),
     ),
     neutral: MoodColorSet(
       iconColor: Color(0xff432503),
       backgroundColor: Color(0xffCCA563),
-      glowColor: Color(0xffFFE2B1),
+      glowColor: Color.fromARGB(255, 246, 215, 163),
     ),
     happy: MoodColorSet(
       iconColor: Color(0xff673D03),
@@ -86,7 +86,7 @@ class MoodColors extends ThemeExtension<MoodColors> {
     overjoyed: MoodColorSet(
       iconColor: Color(0xff1f4303),
       backgroundColor: Color(0xff91CD63),
-      glowColor: Color(0xffD3FFB1),
+      glowColor: Color.fromARGB(255, 219, 252, 194),
     ),
   );
 
@@ -109,14 +109,13 @@ class MoodColors extends ThemeExtension<MoodColors> {
     happy: MoodColorSet(
       iconColor: Color(0xff673D03),
       backgroundColor: Color(0xffffc234),
-      glowColor: Color(0xff5D4100),
+      glowColor: Color.fromARGB(255, 163, 114, 0),
     ),
     overjoyed: MoodColorSet(
       iconColor: Color(0xff1f4303),
       backgroundColor: Color(0xff91CD63),
-      glowColor: Color(0xff285D00),
-    ),
-  );
+      glowColor: Color(0xff285D00)
+      ));
 
   static MoodColors of(BuildContext context) {
     final theme = Theme.of(context);
