@@ -534,6 +534,8 @@ class DiaryDatabase {
       'text_data': row[DiaryEntriesTable.textData],
       'images_loc': imageLocations,
       'mood': row[DiaryEntriesTable.mood],
+      'is_favorite': (row[DiaryEntriesTable.isFavorite] as int? ?? 0) == 1,
+      'thumbnail_path': row[DiaryEntriesTable.thumbnailPath],
       'deleted_at': row[DiaryEntriesTable.deletedAt],
     };
   }
@@ -546,7 +548,253 @@ class DiaryDatabase {
       'text_data': '',
       'images_loc': <String>[],
       'mood': '',
+      'is_favorite': false,
+      'thumbnail_path': null,
     };
+  }
+
+// Favorites and Thumbnails
+
+  Future<void> setFavorite(String date, bool isFavorite) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      DiaryEntriesTable.name,
+      {
+        DiaryEntriesTable.isFavorite: isFavorite ? 1 : 0,
+        DiaryEntriesTable.updatedAt: _timestamp(),
+      },
+      where:
+          '${DiaryEntriesTable.date} = ? AND '
+          '${DiaryEntriesTable.deletedAt} IS NULL',
+      whereArgs: [date],
+    );
+  }
+
+  Future<List<DiaryEntryMap>> getFavoriteEntries() async {
+    final database = await _appDatabase.database;
+    final rows = await database.query(
+      DiaryEntriesTable.name,
+      where:
+          '${DiaryEntriesTable.isFavorite} = 1 AND '
+          '${DiaryEntriesTable.deletedAt} IS NULL',
+      orderBy: '${DiaryEntriesTable.date} DESC',
+    );
+    return _attachImages(database, rows);
+  }
+
+  Future<void> changeThumbnailPath(String date, String? thumbnailPath) async {
+    final database = await _appDatabase.database;
+    await database.transaction((transaction) async {
+      await _ensureEntry(transaction, date);
+      await transaction.update(
+        DiaryEntriesTable.name,
+        {
+          DiaryEntriesTable.thumbnailPath: thumbnailPath,
+          DiaryEntriesTable.updatedAt: _timestamp(),
+        },
+        where:
+            '${DiaryEntriesTable.date} = ? AND '
+            '${DiaryEntriesTable.deletedAt} IS NULL',
+        whereArgs: [date],
+      );
+    });
+  }
+
+  Future<List<String>> getTagsForDate(String date) async {
+    final database = await _appDatabase.database;
+    final rows = await database.query(
+      DiaryTagsTable.name,
+      columns: [DiaryTagsTable.tag],
+      where: '${DiaryTagsTable.entryDate} = ?',
+      whereArgs: [date],
+      orderBy: '${DiaryTagsTable.id} ASC',
+    );
+    return rows
+        .map((row) => row[DiaryTagsTable.tag]! as String)
+        .toList(growable: false);
+  }
+
+  Future<void> setTagsForDate(String date, List<String> tags) async {
+    final database = await _appDatabase.database;
+    final cleaned = tags
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+
+    await database.transaction((transaction) async {
+      await transaction.delete(
+        DiaryTagsTable.name,
+        where: '${DiaryTagsTable.entryDate} = ?',
+        whereArgs: [date],
+      );
+      for (final tag in cleaned) {
+        await transaction.insert(DiaryTagsTable.name, {
+          DiaryTagsTable.entryDate: date,
+          DiaryTagsTable.tag: tag,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    });
+  }
+
+  Future<int> addAudio({
+    required String date,
+    required String filePath,
+    required String audioType,
+    int? durationMs,
+    String? description,
+    String? transcriptLanguage,
+    String? waveformData,
+  }) async {
+    final database = await _appDatabase.database;
+    return database.insert(DiaryAudioTable.name, {
+      DiaryAudioTable.entryDate: date,
+      DiaryAudioTable.filePath: filePath,
+      DiaryAudioTable.audioType: audioType,
+      DiaryAudioTable.durationMs: durationMs,
+      DiaryAudioTable.description: description,
+      DiaryAudioTable.transcriptLanguage: transcriptLanguage,
+      DiaryAudioTable.waveformData: waveformData,
+      DiaryAudioTable.createdAt: _timestamp(),
+    });
+  }
+
+  Future<List<DiaryEntryMap>> getAudioForDate(String date) async {
+    final database = await _appDatabase.database;
+    return database.query(
+      DiaryAudioTable.name,
+      where:
+          '${DiaryAudioTable.entryDate} = ? AND '
+          '${DiaryAudioTable.deletedAt} IS NULL',
+      whereArgs: [date],
+      orderBy: '${DiaryAudioTable.createdAt} ASC',
+    );
+  }
+
+  Future<void> deleteAudio(int audioId) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      DiaryAudioTable.name,
+      {DiaryAudioTable.deletedAt: _timestamp()},
+      where:
+          '${DiaryAudioTable.id} = ? AND '
+          '${DiaryAudioTable.deletedAt} IS NULL',
+      whereArgs: [audioId],
+    );
+  }
+
+  Future<void> restoreAudio(int audioId) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      DiaryAudioTable.name,
+      {DiaryAudioTable.deletedAt: null},
+      where:
+          '${DiaryAudioTable.id} = ? AND '
+          '${DiaryAudioTable.deletedAt} IS NOT NULL',
+      whereArgs: [audioId],
+    );
+  }
+
+  Future<void> updateAudioTranscript({
+    required int audioId,
+    required String transcript,
+    String? language,
+  }) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      DiaryAudioTable.name,
+      {
+        DiaryAudioTable.transcript: transcript,
+        DiaryAudioTable.transcriptLanguage: ?language,
+      },
+      where: '${DiaryAudioTable.id} = ?',
+      whereArgs: [audioId],
+    );
+  }
+
+  Future<void> updateAudioTranscriptLanguage(
+    int audioId,
+    String language,
+  ) async {
+    final database = await _appDatabase.database;
+    await database.update(
+      DiaryAudioTable.name,
+      {DiaryAudioTable.transcriptLanguage: language},
+      where: '${DiaryAudioTable.id} = ?',
+      whereArgs: [audioId],
+    );
+  }
+
+  Future<List<DiaryEntryMap>> getTrashedAudio() async {
+    final database = await _appDatabase.database;
+    return database.query(
+      DiaryAudioTable.name,
+      where: '${DiaryAudioTable.deletedAt} IS NOT NULL',
+      orderBy: '${DiaryAudioTable.deletedAt} DESC',
+    );
+  }
+
+  Future<void> permanentlyDeleteAudio(int audioId) async {
+    final database = await _appDatabase.database;
+    await database.delete(
+      DiaryAudioTable.name,
+      where:
+          '${DiaryAudioTable.id} = ? AND '
+          '${DiaryAudioTable.deletedAt} IS NOT NULL',
+      whereArgs: [audioId],
+    );
+  }
+
+  Future<int> permanentlyDeleteExpiredAudio({int retentionDays = 30}) async {
+    final database = await _appDatabase.database;
+    final cutoff = DateTime.now()
+        .toUtc()
+        .subtract(Duration(days: retentionDays))
+        .toIso8601String();
+    return database.delete(
+      DiaryAudioTable.name,
+      where:
+          '${DiaryAudioTable.deletedAt} IS NOT NULL AND '
+          '${DiaryAudioTable.deletedAt} < ?',
+      whereArgs: [cutoff],
+    );
+  }
+
+  /// Returns all known media paths (images, thumbnails, audio) so AccountStorage
+  /// can erase any leftover files outside the account folder on sign-out/deletion.
+  Future<List<String>> getAllMediaFilePaths() async {
+    final database = await _appDatabase.database;
+    final paths = <String>{};
+
+    final imageRows = await database.query(
+      DiaryImagesTable.name,
+      columns: [DiaryImagesTable.imageLocation],
+    );
+    for (final row in imageRows) {
+      final value = row[DiaryImagesTable.imageLocation] as String?;
+      if (value != null && value.isNotEmpty) paths.add(value);
+    }
+
+    final thumbRows = await database.query(
+      DiaryEntriesTable.name,
+      columns: [DiaryEntriesTable.thumbnailPath],
+      where: '${DiaryEntriesTable.thumbnailPath} IS NOT NULL',
+    );
+    for (final row in thumbRows) {
+      final value = row[DiaryEntriesTable.thumbnailPath] as String?;
+      if (value != null && value.isNotEmpty) paths.add(value);
+    }
+
+    final audioRows = await database.query(
+      DiaryAudioTable.name,
+      columns: [DiaryAudioTable.filePath],
+    );
+    for (final row in audioRows) {
+      final value = row[DiaryAudioTable.filePath] as String?;
+      if (value != null && value.isNotEmpty) paths.add(value);
+    }
+
+    return paths.toList(growable: false);
   }
 
   // Produces a UTC ISO-8601 timestamp for database audit columns.
