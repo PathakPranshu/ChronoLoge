@@ -1,3 +1,4 @@
+import 'package:chronologe/core/utils/large_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -109,51 +110,37 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
                     ),
                     const SizedBox(height: 12),
                     _ConnectedEmailCard(email: data.email),
-                    const SizedBox(height: 28),
+                    const SizedBox(height: 16),
                   ],
 
-                  const SectionHeading(
-                    title: 'DISPLAY NAME',
-                    subtitle: 'How your name appears across ChronoLoge.',
-                  ),
-                  const SizedBox(height: 12),
                   AccountCard(
+                    title: "Display name",
+                    subtitle: "How your name appears across ChronoLoge.",
+                    titleIcon: Icons.badge_outlined,
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         AccountTextField(
                           controller: _nameController,
                           enabled: !isProcessing,
-                          labelText: 'Display name',
-                          prefixIcon: Icons.person_outline,
+                          labelText: 'Name',
                         ),
-                        const Divider(height: 1),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 4,
-                            ),
-                            child: TextButton(
-                              onPressed: isProcessing ? null : _handleSaveName,
-                              child: const Text('Save Name'),
-                            ),
-                          ),
-                        ),
+                        const SizedBox(height: 16,),
+                        Row(children: [
+                            Expanded(child: LargeButton( onPressed: isProcessing ? null : _handleSaveName,
+                              child: const Text('Save Name'),),)
+                          ],)
                       ],
                     ),
                   ),
 
                   // Email & Password Updates (Only visible to non-Google- users)
                   if (!data.isGoogleAuth) ...[
-                    const SizedBox(height: 28),
-                    const SectionHeading(
-                      title: 'EMAIL ADDRESS',
-                      subtitle:
-                          'A verification link will be sent to your new email.',
-                    ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 16),
                     AccountCard(
+                      title: "Email Address",
+                      subtitle: "We'll email a link to the new adress. Your email changes once you open it.",
+                      titleIcon: Icons.alternate_email_outlined,
                       child: Column(
                         children: [
                           AccountTextField(
@@ -161,42 +148,29 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
                             enabled: !isProcessing,
                             keyboardType: TextInputType.emailAddress,
                             labelText: 'New email address',
-                            prefixIcon: Icons.email_outlined,
                           ),
-                          const Divider(height: 1),
+                          const SizedBox(height: 12),
                           AccountTextField(
                             controller: _emailCurrentPasswordController,
                             enabled: !isProcessing,
                             isPassword: true,
                             labelText: 'Current password',
-                            prefixIcon: Icons.lock_outline,
                           ),
-                          const Divider(height: 1),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 4,
-                              ),
-                              child: TextButton(
-                                onPressed: isProcessing
+                          const SizedBox(height: 16),
+                          Row(children: [
+                            Expanded(child: LargeButton(onPressed: isProcessing
                                     ? null
                                     : _handleSaveEmail,
-                                child: const Text('Update Email'),
-                              ),
-                            ),
-                          ),
+                                child: const Text('Send confirmation link'),))
+                          ],),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 28),
-                    const SectionHeading(
-                      title: 'CHANGE PASSWORD',
-                      subtitle: 'Use at least 6 characters for your password.',
-                    ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 16),
                     AccountCard(
+                      title: 'Change Password',
+                      subtitle: 'Use at least 6 characters for your password.',
+                      titleIcon: Icons.password,
                       child: Column(
                         children: [
                           AccountTextField(
@@ -204,66 +178,63 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
                             enabled: !isProcessing,
                             isPassword: true,
                             labelText: 'Current password',
-                            prefixIcon: Icons.lock_outline,
                           ),
-                          const Divider(height: 1),
+                          const SizedBox(height: 12),
                           AccountTextField(
                             controller: _newPasswordController,
                             enabled: !isProcessing,
                             isPassword: true,
                             labelText: 'New password',
-                            prefixIcon: Icons.lock_reset_outlined,
                           ),
-                          const Divider(height: 1),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 4,
-                              ),
-                              child: TextButton(
-                                onPressed: isProcessing
+                          const SizedBox(height: 16),
+                          Row(children: [
+                            Expanded(child: LargeButton(onPressed: isProcessing
                                     ? null
                                     : _handleSavePassword,
-                                child: const Text('Update Password'),
-                              ),
-                            ),
-                          ),
+                                child: const Text('Update Password'),),)
+                          ],)
                         ],
                       ),
                     ),
                   ],
 
-                  const SizedBox(height: 36),
+                  const SizedBox(height: 16),
 
+                  AccountCard(
+                    title: "Sign out",
+                    subtitle: "Sign out of ChronoLoge on this phone. Your diary stays here, locked to your account: nobody else signing in can see it.",
+                    titleIcon: Icons.logout_rounded,
                   // Logout Button
-                  OutlinedButton.icon(
-                    onPressed: isProcessing
-                        ? null
-                        : () async {
-                            await ref
-                                .read(accountViewModelProvider.notifier)
-                                .signOut();
-                          },
-                    icon: Icon(Icons.logout_rounded, color: colors.error),
-                    label: Text(
-                      'Log Out',
-                      style: textTheme.bodyLarge?.copyWith(
-                        color: colors.error,
-                        fontWeight: FontWeight.w600,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: LargeButton(
+                          onPressed: isProcessing
+                              ? null
+                              : () async {
+                                  await ref
+                                      .read(accountViewModelProvider.notifier)
+                                      .signOut();
+                                },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: Colors.transparent,
+                            overlayColor: colors.error.withValues(alpha: 0.4),
+                            side: BorderSide(
+                              color: colors.error.withValues(alpha: 0.6),
+                              width: 1.2
+                            ),
+                          ),
+                          child: Text(
+                            'Log Out',
+                            style: textTheme.bodyLarge?.copyWith(
+                              color: colors.error,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      side: BorderSide(
-                        color: colors.error.withValues(alpha: 0.6)
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                    ),
-                  ),
+                    ],
+                  ),)
                 ],
               ),
       ),
@@ -415,52 +386,50 @@ class _ConnectedEmailCard extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
 
     return AccountCard(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        child: Row(
-          children: [
-            Container(
-              width: 28,
-              height: 28,
-              padding: EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Image.asset(
-                "assets/images/google_icon.png",
-                width: 20,
-                height: 20,
-                cacheHeight: 100,
-                cacheWidth: 100,
-              ),
+      title: "",
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            padding: EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(14),
             ),
+            child: Image.asset(
+              "assets/images/google_icon.png",
+              width: 20,
+              height: 20,
+              cacheHeight: 100,
+              cacheWidth: 100,
+            ),
+          ),
 
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    email,
-                    style: textTheme.bodyLarge?.copyWith(
-                      fontWeight: FontWeight.w500,
-                      color: colors.onSurface,
-                    ),
-                    overflow: TextOverflow.ellipsis,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  email,
+                  style: textTheme.bodyLarge?.copyWith(
+                    fontWeight: FontWeight.w500,
+                    color: colors.onSurface,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Email & password are managed by Google',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Email & password are managed by Google',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

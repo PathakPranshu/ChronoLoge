@@ -24,7 +24,7 @@ class SectionHeading extends StatelessWidget {
             color: theme.colorScheme.primary,
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 3),
         Text(
           subtitle,
           style: theme.textTheme.bodySmall?.copyWith(

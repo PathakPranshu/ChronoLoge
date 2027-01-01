@@ -5,7 +5,6 @@ class AccountTextField extends StatefulWidget {
     super.key,
     required this.controller,
     required this.labelText,
-    required this.prefixIcon,
     this.enabled = true,
     this.isPassword = false,
     this.keyboardType = TextInputType.text,
@@ -13,7 +12,6 @@ class AccountTextField extends StatefulWidget {
 
   final TextEditingController controller;
   final String labelText;
-  final IconData prefixIcon;
   final bool enabled;
   final bool isPassword;
   final TextInputType keyboardType;
@@ -42,13 +40,17 @@ class _AccountTextFieldState extends State<AccountTextField> {
       keyboardType: widget.keyboardType,
       decoration: InputDecoration(
         labelText: widget.labelText,
-        prefixIcon: Icon(widget.prefixIcon),
-        border: InputBorder.none,
-        contentPadding: const EdgeInsets.symmetric(
-          vertical: 10,
+        fillColor: colors.surfaceContainerHighest,
+        filled: true,
+        border: ShapedInputBorder(
+          borderSide: BorderSide.none,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadiusGeometry.circular(14),
+          ),
         ),
         suffixIcon: widget.isPassword
             ? IconButton(
+                tooltip: _obscureText ? 'Show password' : 'Hide password',
                 onPressed: widget.enabled
                     ? () => setState(() => _obscureText = !_obscureText)
                     : null,

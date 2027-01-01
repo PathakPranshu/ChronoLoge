@@ -11,7 +11,7 @@ abstract final class AppDateFormatters {
   static final DateFormat _shortDate = DateFormat('d MMM yyyy');
 
   /// 24-hour clock for timeline stays & moments: `09:22 AM`
-  static final DateFormat _clock24 = DateFormat.jm();
+  static final DateFormat _clock24 = DateFormat.Hm();
 
   static String dbKey(DateTime date) => _dbKey.format(date);
   static String headerDate(DateTime date) => _headerDate.format(date);

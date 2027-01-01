@@ -10,6 +10,7 @@ class LargeButton extends StatelessWidget {
     this.style,
     this.focusNode,
     this.round = false,
+    this.borderRadius,
     this.autofocus = false,
     this.clipBehavior = Clip.none,
     this.statesController,
@@ -27,6 +28,7 @@ class LargeButton extends StatelessWidget {
     this.style,
     this.focusNode,
     this.round = false,
+    this.borderRadius,
     this.autofocus = false,
     this.clipBehavior = Clip.none,
     this.statesController,
@@ -44,6 +46,7 @@ class LargeButton extends StatelessWidget {
   final FocusNode? focusNode;
   final bool autofocus;
   final bool round;
+  final BorderRadiusGeometry? borderRadius;
   final Clip clipBehavior;
   final WidgetStatesController? statesController;
   final Widget child;
@@ -65,14 +68,27 @@ class LargeButton extends StatelessWidget {
       surfaceTintColor: Colors.transparent,
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
       shape: RoundedRectangleBorder(
-        borderRadius: round
-            ? BorderRadius.circular(48)
-            : BorderRadius.circular(16),
+        borderRadius:
+            borderRadius ??
+            (round ? BorderRadius.circular(48) : BorderRadius.circular(16)),
       ),
       textStyle: textTheme.bodyLarge,
     );
 
-    final resolvedStyle = style != null ? style!.merge(baseStyle) : baseStyle;
+    ButtonStyle resolvedStyle =
+        style != null ? style!.merge(baseStyle) : baseStyle;
+
+    // Preserve base textTheme.bodyLarge properties (e.g. fontSize) when a
+    // custom style only overrides part of textStyle (e.g. fontWeight).
+    if (style?.textStyle != null && baseStyle.textStyle != null) {
+      resolvedStyle = resolvedStyle.copyWith(
+        textStyle: WidgetStateProperty.resolveWith((states) {
+          final base = baseStyle.textStyle?.resolve(states);
+          final custom = style!.textStyle?.resolve(states);
+          return base?.merge(custom) ?? custom;
+        }),
+      );
+    }
 
     if (_isIconButton) {
       return FilledButton.icon(
