@@ -56,3 +56,6 @@ app.*.map.json
 .firebase/
 firebase_options.dart
 android/app/google-services.json
+
+# Node modules
+/functions/node_modules
