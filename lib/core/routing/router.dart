@@ -6,22 +6,28 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../demo.dart';
-import '../../features/diary/shared/diary_mood.dart';
-import '../../features/diary/ui/views/mood_selector_screen.dart';
-import '../../features/settings/ui/views/settings_screen.dart';
-import '../../features/settings/ui/views/account_screen.dart';
-import '../../features/settings/ui/views/preferences_screen.dart';
-import '../../features/settings/ui/views/notification_settings_screen.dart';
 import '../../features/authentication/shared/providers/auth_provider.dart';
 import '../../features/authentication/shared/providers/secure_storage_provider.dart';
-import '../../features/diary_drafts/ui/drafts_screen.dart';
-import '../../features/diary_drafts/ui/draft_editor_screen.dart';
-import '../../features/diary/ui/diary_screen.dart';
-import '../../features/trash/ui/views/trash_screen.dart';
 import '../../features/authentication/ui/login/login_screen.dart';
 import '../../features/authentication/ui/register/register_screen.dart';
 import '../../features/authentication/ui/security/views/pin_setup_screen.dart';
 import '../../features/authentication/ui/security/views/unlock_screen.dart';
+import '../../features/diary/data/models/diary_mood.dart';
+import '../../features/diary/ui/diary_screen.dart';
+import '../../features/diary/ui/views/create_diary_screen.dart';
+import '../../features/diary/ui/views/day_timeline_review_screen.dart';
+import '../../features/diary/ui/views/diary_view_screen.dart';
+import '../../features/diary/ui/views/moments_story_screen.dart';
+import '../../features/diary/ui/views/mood_selector_screen.dart';
+import '../../features/diary/ui/views/photo_viewer_screen.dart';
+import '../../features/diary_drafts/ui/draft_editor_screen.dart';
+import '../../features/diary_drafts/ui/drafts_screen.dart';
+import '../../features/settings/ui/views/account_screen.dart';
+import '../../features/settings/ui/views/notification_settings_screen.dart';
+import '../../features/settings/ui/views/preferences_screen.dart';
+import '../../features/settings/ui/views/settings_screen.dart';
+import '../../features/trash/ui/views/trash_screen.dart';
+import '../utils/date_formatters.dart';
 import 'router_provider.dart';
 import 'routes.dart';
 
@@ -31,6 +37,7 @@ final goRouterProvider = Provider<GoRouter>((ref) {
   ref.listen(authStateProvider, (_, _) => refreshNotifier.value++);
   ref.listen(sessionUnlockedProvider, (_, _) => refreshNotifier.value++);
   ref.onDispose(refreshNotifier.dispose);
+
   return GoRouter(
     initialLocation: Routes.home,
     refreshListenable: refreshNotifier,
@@ -93,6 +100,16 @@ final goRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => const DiaryScreen(),
       ),
       GoRoute(
+        path: Routes.diaryView,
+        builder: (context, state) {
+          final rawDate = state.uri.queryParameters['date'];
+          final date = (rawDate != null && rawDate.isNotEmpty)
+              ? rawDate
+              : AppDateFormatters.dbKey(DateTime.now());
+          return DiaryViewScreen(date: date);
+        },
+      ),
+      GoRoute(
         path: Routes.moodSelector,
         builder: (context, state) {
           final initialMood = DiaryMood.fromStorageKey(
@@ -100,19 +117,68 @@ final goRouterProvider = Provider<GoRouter>((ref) {
           );
           final editDate = state.uri.queryParameters['date'];
           final isEdit = editDate != null && editDate.isNotEmpty;
+          final pickOnly = state.uri.queryParameters['pickOnly'] == 'true';
 
           return MoodSelectorScreen(
             initialMood: initialMood,
-            title: isEdit ? 'Update Mood' : 'Create New Diary',
-            confirmLabel: isEdit ? 'Save Mood' : 'Proceed',
-            editDate: editDate,
-            onMoodConfirmed: isEdit
-                ? null // Saves to SQLite & pops with the new DiaryMood
+            title: isEdit || pickOnly ? 'Update Mood' : 'Create New Diary',
+            confirmLabel: isEdit
+                ? 'Save Mood'
+                : (pickOnly ? 'Select Mood' : 'Proceed'),
+            editDate: isEdit ? editDate : null,
+            onMoodConfirmed: (isEdit || pickOnly)
+                ? null // Pops with the selected DiaryMood
                 : (mood) {
-                    // TODO
-                    // Navigate to the Create Diary Inputs screen next
-                    // context.push('${Routes.createDiary}?mood=${mood.storageKey}');
+                    context.push(
+                      '${Routes.createDiary}?mood=${mood.storageKey}',
+                    );
                   },
+          );
+        },
+      ),
+      GoRoute(
+        path: Routes.createDiary,
+        builder: (context, state) {
+          final initialMood = DiaryMood.fromStorageKey(
+            state.uri.queryParameters['mood'],
+          );
+          final date = state.uri.queryParameters['date'];
+          return CreateDiaryScreen(
+            initialMood: initialMood,
+            date: (date != null && date.isNotEmpty) ? date : null,
+          );
+        },
+      ),
+      GoRoute(
+        path: Routes.dayTimeline,
+        builder: (context, state) {
+          final date = state.uri.queryParameters['date'];
+          final readOnly = state.uri.queryParameters['readOnly'] == 'true';
+          return DayTimelineReviewScreen(date: date, readOnly: readOnly);
+        },
+      ),
+      GoRoute(
+        path: Routes.photoViewer,
+        builder: (context, state) {
+          final args = state.extra is PhotoViewerArgs
+              ? state.extra! as PhotoViewerArgs
+              : const PhotoViewerArgs(photos: []);
+          return PhotoViewerScreen(
+            photos: args.photos,
+            initialIndex: args.initialIndex,
+          );
+        },
+      ),
+      GoRoute(
+        path: Routes.momentStories,
+        builder: (context, state) {
+          final args = state.extra is MomentsStoryArgs
+              ? state.extra! as MomentsStoryArgs
+              : const MomentsStoryArgs(date: '', moments: []);
+          return MomentsStoryScreen(
+            date: args.date,
+            moments: args.moments,
+            initialIndex: args.initialIndex,
           );
         },
       ),

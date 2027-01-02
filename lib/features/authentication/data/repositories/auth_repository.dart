@@ -1,10 +1,12 @@
-import 'package:chronologe/core/database/user_database.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:local_auth_android/local_auth_android.dart';
 import 'package:local_auth_darwin/local_auth_darwin.dart';
 
+import '../../../../core/database/account_storage.dart';
+import '../../../../core/database/app_database.dart';
+import '../../../../core/database/user_database.dart';
 import '../secure_storage_service.dart';
 
 class AuthRepository {
@@ -13,6 +15,7 @@ class AuthRepository {
   final LocalAuthentication _localAuth;
   final SecureStorageService _secureStorage;
   final UserDatabase? _userDatabase;
+  final AppDatabase? _appDatabase;
 
   AuthRepository({
     FirebaseAuth? firebaseAuth,
@@ -20,6 +23,7 @@ class AuthRepository {
     LocalAuthentication? localAuth,
     SecureStorageService? secureStorage,
     this._userDatabase,
+    this._appDatabase,
   }) : _firebaseAuth = firebaseAuth ?? FirebaseAuth.instance,
        _googleSignIn = googleSignIn ?? GoogleSignIn.instance,
        _localAuth = localAuth ?? LocalAuthentication(),
@@ -143,7 +147,15 @@ class AuthRepository {
   }
 
   /// Signs the user out of Firebase and Google
-  Future<void> signOut() async {
+  Future<void> signOut({bool wipeLocalData = false}) async {
+    if (wipeLocalData) {
+      await _appDatabase?.wipeAccountData();
+    } else {
+      // Stop background workers from opening this account's DB while signed out,
+      // and release SQLCipher file locks without deleting the encrypted data.
+      await AccountStorage.setActive(null);
+      await _appDatabase?.close();
+    }
     await _firebaseAuth.signOut();
     await _googleSignIn.signOut();
 
@@ -247,24 +259,31 @@ class AuthRepository {
     }
   }
 
-  /// Deletes the Firebase account and clears local security credentials
+  /// Deletes the Firebase account, wipes local encrypted data, and clears
+  /// local security credentials.
   Future<void> deleteAccount({String? currentPassword}) async {
     final user = _firebaseAuth.currentUser;
     if (user == null) throw 'No user currently signed in.';
+
+    final dbToWipe = _appDatabase;
 
     try {
       if (!isGoogleAuthUser() && currentPassword != null) {
         await reauthenticateWithPassword(currentPassword);
       }
       await user.delete();
-
-      // Sign out the user and clear local security credential
-      await signOut();
     } on FirebaseAuthException catch (e) {
       if (e.code == 'requires-recent-login') {
         throw 'Please sign out and sign back in before deleting your account.';
       }
       throw 'Failed to delete account. Try again!';
+    }
+
+    // Firebase account is deleted — always complete local wipe and sign-out.
+    try {
+      await dbToWipe?.wipeAccountData();
+    } finally {
+      await signOut();
     }
   }
 

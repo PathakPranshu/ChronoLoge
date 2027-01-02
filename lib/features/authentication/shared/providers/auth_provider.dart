@@ -5,7 +5,11 @@ import '../../../../core/database/database_providers.dart';
 import '../../data/repositories/auth_repository.dart';
 
 final authRepositoryProvider = Provider<AuthRepository>((ref) {
-  return AuthRepository(userDatabase: ref.read(userDatabaseProvider));
+  return AuthRepository(
+    firebaseAuth: ref.watch(firebaseAuthProvider),
+    userDatabase: ref.watch(userDatabaseProvider),
+    appDatabase: ref.watch(appDatabaseProvider),
+  );
 });
 
 final firebaseAuthProvider = Provider<FirebaseAuth>((ref) {

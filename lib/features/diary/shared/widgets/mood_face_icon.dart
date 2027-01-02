@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-import '../diary_mood.dart';
+import '../../data/models/diary_mood.dart';
 
 class MoodFaceIcon extends StatelessWidget {
   const MoodFaceIcon({

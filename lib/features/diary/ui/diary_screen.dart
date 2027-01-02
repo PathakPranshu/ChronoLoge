@@ -1,5 +1,7 @@
+import 'package:chronologe/core/routing/routes.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../settings/shared/diary_font_style.dart';
 import '../../settings/shared/providers/diary_font_provider.dart';
@@ -35,82 +37,7 @@ class DiaryScreen extends ConsumerWidget {
     return '${parts[2]} ${months[month - 1]} ${parts[0]}';
   }
 
-  void _showDiary(
-    BuildContext context,
-    Map<String, Object?> entry,
-    DiaryFontStyle diaryFont,
-  ) {
-    final date = entry['date'] as String? ?? '';
-    final title = (entry['title'] as String? ?? '').trim();
-    final textData = (entry['text_data'] as String? ?? '').trim();
-    final mood = (entry['mood'] as String? ?? '').trim();
 
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (context) {
-        final theme = Theme.of(context);
-
-        return SafeArea(
-          child: DraggableScrollableSheet(
-            expand: false,
-            initialChildSize: 0.75,
-            minChildSize: 0.4,
-            maxChildSize: 0.95,
-            builder: (context, scrollController) {
-              return SingleChildScrollView(
-                controller: scrollController,
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _formatDate(date),
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      title.isNotEmpty ? title : 'Untitled diary',
-                      style: diaryFont.titleStyle(
-                        theme.textTheme.headlineSmall,
-                      ),
-                    ),
-                    if (mood.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.mood_outlined,
-                            color: theme.colorScheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(mood),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 24),
-                    const Divider(),
-                    const SizedBox(height: 16),
-                    SelectableText(
-                      textData.isNotEmpty
-                          ? textData
-                          : 'No diary text available.',
-                      style: diaryFont.bodyStyle(
-                        theme.textTheme.bodyLarge?.copyWith(height: 1.7),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-        );
-      },
-    );
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -210,7 +137,7 @@ class DiaryScreen extends ConsumerWidget {
               return Card(
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
-                  onTap: () => _showDiary(context, entry, diaryFont),
+                  onTap: () => context.push('${Routes.diaryView}?date=$date'),
                   child: Padding(
                     padding: const EdgeInsets.all(16),
                     child: Column(

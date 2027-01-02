@@ -1,3 +1,4 @@
+import 'package:chronologe/core/routing/routes.dart';
 import 'package:chronologe/core/utils/gradient_rotation_matrix.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,7 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../core/utils/large_button.dart';
-import '../../shared/diary_mood.dart';
+import '../../data/models/diary_mood.dart';
 import '../../shared/widgets/mood_face_icon.dart';
 import '../viewmodels/mood_selector_viewmodel.dart';
 
@@ -45,7 +46,6 @@ class _MoodSelectorScreenState extends ConsumerState<MoodSelectorScreen> {
           .initialize(widget.initialMood);
     });
   }
-
 
   /// Platform Specific Haptic Feedback for [mood] Changes
   void _triggerMoodHaptics() {
@@ -89,6 +89,7 @@ class _MoodSelectorScreenState extends ConsumerState<MoodSelectorScreen> {
 
     if (widget.onMoodConfirmed != null) {
       widget.onMoodConfirmed!(selectedMood);
+      context.push(Routes.createDiary);
     } else if (mounted) {
       context.pop(selectedMood);
     }

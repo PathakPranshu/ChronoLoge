@@ -72,5 +72,7 @@
 	<string>ChronoLoge needs camera access to capture photos for your diary entries.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>ChronoLoge needs microphone access to record private voice memos for your diary.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>ChronoLoge needs permission to save diary photos to your photo library.</string>
 </dict>
 </plist>

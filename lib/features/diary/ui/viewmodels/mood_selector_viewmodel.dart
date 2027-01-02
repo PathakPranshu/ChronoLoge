@@ -1,7 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/database/database_providers.dart';
-import '../../shared/diary_mood.dart';
+import '../../data/models/diary_mood.dart';
 
 class MoodSelectorState {
   const MoodSelectorState({
