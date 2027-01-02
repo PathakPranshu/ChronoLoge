@@ -1,5 +1,6 @@
 import 'package:chronologe/core/models/timeline_entry.dart';
 import 'package:chronologe/core/models/timeline_item.dart';
+import 'package:chronologe/core/services/trip_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 
@@ -13,6 +14,8 @@ TimelineItem _item(
   String mood = '',
   LatLng? position,
   DateTime? at,
+  TripTransport? transport,
+  double tripMetres = 0,
 }) => TimelineItem(
   id: _nextId++,
   dateKey: '2026-12-04',
@@ -26,7 +29,8 @@ TimelineItem _item(
   locationLabel: label,
   weatherLabel: 'Clear, 6°C',
   isNearby: false,
-  transport: null,
+  transport: transport,
+  tripMetres: tripMetres,
   neighbourhood: null,
   canLoadPlacePhoto: false,
   eventType: eventType,
@@ -142,6 +146,40 @@ void main() {
     expect(trip.metres, greaterThan(300000));
   });
 
+  test('a trip shows its measured distance, not its line on the map', () {
+    const home = LatLng(12.9700, 77.6387);
+    const corner = LatLng(12.9724, 77.6409);
+    const shop = LatLng(12.9784, 77.6408);
+    final walk = [
+      _item('departure', visitId: 7, position: home),
+      _item('location_change', visitId: null, position: corner),
+      _item('arrival', visitId: 8, position: shop, tripMetres: 1310),
+    ];
+    final whole = groupTimeline(walk)[1] as TripEntry;
+    expect(whole.metres, 1310);
+
+    // With a note in the middle, each half only has its own line.
+    final split = groupTimeline([
+      ...walk.take(2),
+      _item('snippet', visitId: null, source: 'snippet'),
+      _item(
+        'location_change',
+        visitId: null,
+        position: const LatLng(12.9740, 77.6410),
+      ),
+      _item(
+        'location_change',
+        visitId: null,
+        position: const LatLng(12.9755, 77.6409),
+      ),
+      walk.last,
+    ]).whereType<TripEntry>();
+    expect(split, hasLength(2));
+    for (final half in split) {
+      expect(half.metres, lessThan(1000));
+    }
+  });
+
   test('weather right after leaving stays inside the trip', () {
     final entries = groupTimeline([
       _item('departure', visitId: 7, position: _whiteHouse),
@@ -215,6 +253,23 @@ void main() {
       'trip(2)',
       'weather',
     ]);
+  });
+
+  test('both parts of a trip split by a note show how the user travelled', () {
+    final entries = groupTimeline([
+      _item('departure', position: _whiteHouse),
+      _item('location_change', visitId: null, position: _paris),
+      _item('note', source: 'snippet'),
+      _item('location_change', visitId: null, position: _whiteHouse),
+      _item('location_change', visitId: null, position: _whiteHouse),
+      _item('arrival', position: _paris, transport: TripTransport.driving),
+      _item('departure', position: _paris),
+      _item('location_change', visitId: null, position: _whiteHouse),
+    ]);
+    expect(
+      [for (final trip in entries.whereType<TripEntry>()) trip.transport],
+      [TripTransport.driving, TripTransport.driving, null],
+    );
   });
 
   test('weather far from the location update gets its own card', () {

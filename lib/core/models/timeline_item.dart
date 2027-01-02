@@ -3,6 +3,7 @@ import 'package:latlong2/latlong.dart';
 import '../database/database_constants.dart';
 import '../services/neighbourhood.dart';
 import '../services/trip_transport.dart';
+import '../utils/display_helpers.dart';
 
 /// One diary event and its attached media, shared by both timeline views.
 class TimelineItem {
@@ -26,6 +27,7 @@ class TimelineItem {
     this.position,
     this.visitId,
     this.placeId,
+    this.tripMetres = 0,
     this.atSavedPlace = false,
   });
 
@@ -52,6 +54,9 @@ class TimelineItem {
 
   /// The stop this item is at, for correcting a wrongly detected place.
   final int? placeId;
+
+  /// How long the trip that ended here was, from the GPS readings.
+  final double tripMetres;
 
   /// At Home, Work or another saved place, whose name comes from the user.
   final bool atSavedPlace;
@@ -91,9 +96,12 @@ class TimelineItem {
 
   bool get showsPlacePhoto => canLoadPlacePhoto && imageLocations.isEmpty;
 
+  /// Reads one row from the diary database. [todayDateKey] is set for the
+  /// Today page, where a few texts are worded as happening now.
   factory TimelineItem.fromRow(
     Map<String, Object?> row, {
     String? todayDateKey,
+    bool useFahrenheit = false,
   }) {
     final media = (row['media'] as List<Object?>? ?? const [])
         .whereType<Map<String, Object?>>();
@@ -103,6 +111,10 @@ class TimelineItem {
         .whereType<String>()
         .toList(growable: false);
 
+    String inUserUnit(String text) =>
+        withTemperatureUnit(text, useFahrenheit: useFahrenheit);
+
+    final source = row['source'] as String? ?? 'snippet';
     final savedText = row['text_data'] as String? ?? '';
     return TimelineItem(
       id: row['id'] as int? ?? 0,
@@ -114,19 +126,23 @@ class TimelineItem {
               : DateTime.parse(todayDateKey)),
       text: todayDateKey != null && savedText == 'Started tracking today'
           ? 'Recording your diary for today'
+          // The user's own words are never changed.
+          : source == 'automatic'
+          ? inUserUnit(savedText)
           : savedText,
       userNote: row['user_note'] as String? ?? '',
       mood: row['mood'] as String? ?? '',
       imageLocations: locationsFor(DiaryMediaTable.imageType),
       voiceMemoLocations: locationsFor(DiaryMediaTable.voiceMemoType),
-      source: row['source'] as String? ?? 'snippet',
+      source: source,
       locationLabel: row['location_label'] as String? ?? '',
-      weatherLabel: row['weather_label'] as String? ?? '',
+      weatherLabel: inUserUnit(row['weather_label'] as String? ?? ''),
       // Updates inside a saved place are "at" it, not merely near it.
       isNearby:
           row['event_type'] == DiaryTimelineItemsTable.locationChangeEvent &&
           row['at_saved_place'] != true,
       transport: TripTransport.fromStorage(row['transport_mode'] as String?),
+      tripMetres: (row['trip_metres'] as num?)?.toDouble() ?? 0,
       neighbourhood: row['neighbourhood'] as Neighbourhood?,
       canLoadPlacePhoto: row['can_load_place_photo'] == true,
       eventType: row['event_type'] as String? ?? '',

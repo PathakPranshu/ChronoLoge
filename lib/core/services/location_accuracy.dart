@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
 const _forceEmulatorGps = bool.fromEnvironment(
@@ -9,9 +8,9 @@ const _forceEmulatorGps = bool.fromEnvironment(
 );
 final _isAndroidEmulator = _detectAndroidEmulator();
 
-/// Emulator pins are delivered through Android's GPS provider.
+/// Emulator pins are delivered through Android's GPS provider. Real phones
+/// never use this, so a release build can be demoed on an emulator too.
 Future<bool> get useEmulatorGps async =>
-    kDebugMode &&
     Platform.isAndroid &&
     (_forceEmulatorGps || await _isAndroidEmulator);
 

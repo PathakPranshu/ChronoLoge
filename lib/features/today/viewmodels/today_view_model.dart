@@ -20,11 +20,19 @@ import '../../../core/services/weather_location_service.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/utils/file_helpers.dart';
 import '../../places/services/place_search_service.dart';
-import '../../settings/models/app_settings.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
+import '../models/snippet_draft.dart';
 
 final todayViewModelProvider =
     AsyncNotifierProvider<TodayViewModel, TodayState>(TodayViewModel.new);
+
+/// Reloads the Today page when [dateKey], the day just trashed or restored
+/// elsewhere, is today.
+void refreshTodayFor(Ref ref, String dateKey) {
+  if (dateKey == formatDateKey(DateTime.now())) {
+    ref.invalidate(todayViewModelProvider);
+  }
+}
 
 /// Everything the Today page needs to draw itself.
 class TodayState {
@@ -47,7 +55,6 @@ class TodayState {
     this.currentStaySince,
     this.isSavingText = false,
     this.isPickingImages = false,
-    this.isAddingSnippet = false,
   });
 
   final String dateKey;
@@ -68,7 +75,6 @@ class TodayState {
   final DateTime? currentStaySince;
   final bool isSavingText;
   final bool isPickingImages;
-  final bool isAddingSnippet;
 
   TodayState copyWith({
     String? title,
@@ -83,7 +89,6 @@ class TodayState {
     WeatherLocation? weatherContext,
     bool? isSavingText,
     bool? isPickingImages,
-    bool? isAddingSnippet,
   }) {
     return TodayState(
       dateKey: dateKey,
@@ -104,7 +109,6 @@ class TodayState {
       currentStaySince: currentStaySince,
       isSavingText: isSavingText ?? this.isSavingText,
       isPickingImages: isPickingImages ?? this.isPickingImages,
-      isAddingSnippet: isAddingSnippet ?? this.isAddingSnippet,
     );
   }
 }
@@ -128,25 +132,35 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     final today = DateTime.now();
     final dateKey = formatDateKey(today);
     final settingsDatabase = ref.watch(settingsDatabaseProvider);
-    final temperatureUnit = ref.watch(
-      settingsViewModelProvider.select(
-        (settings) =>
-            settings.value?.temperatureUnit ?? TemperatureUnit.celsius,
-      ),
-    );
+    ref.watch(useFahrenheitProvider); // Reload when the unit changes.
     await _recoverLostImages(dateKey);
     await _encryptLegacyMedia(settingsDatabase);
     final todayState = await _loadToday(dateKey, today);
     final storedMode = await settingsDatabase.getSetting(
       DiarySettingsKeys.mode,
     );
-    unawaited(_loadWeatherAfterBuild(dateKey, temperatureUnit));
-    ref.onDispose(() => _trackingRefresh?.cancel());
+    unawaited(_loadWeatherAfterBuild(dateKey));
+    // Starts the new day if the app is still open at midnight.
+    final midnight = DateTime(today.year, today.month, today.day + 1);
+    final newDay = Timer(midnight.difference(today), ref.invalidateSelf);
+    ref.onDispose(() {
+      newDay.cancel();
+      _trackingRefresh?.cancel();
+    });
     return todayState.copyWith(isAutomaticMode: storedMode != 'manual');
   }
 
   Timer? _trackingRefresh;
   DateTime? _weatherLoadedAt;
+
+  /// Timers stand still while the phone sleeps, so the day is also checked
+  /// when the app comes back; otherwise notes would land on yesterday.
+  void refreshIfNewDay() {
+    final shown = state.value?.dateKey;
+    if (shown != null && shown != formatDateKey(DateTime.now())) {
+      ref.invalidateSelf();
+    }
+  }
 
   /// The tracker recorded something new. Rebuilding the whole page (a GPS
   /// fix, a weather request, every query) for each point made the app
@@ -171,8 +185,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       if (ref.mounted &&
           (weatherAge > const Duration(minutes: 5) ||
               await _movedFromBanner(today))) {
-        final unit = ref.read(settingsViewModelProvider).value?.temperatureUnit;
-        await _loadWeatherAfterBuild(today, unit ?? TemperatureUnit.celsius);
+        await _loadWeatherAfterBuild(today);
       }
     });
   }
@@ -242,163 +255,131 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     }
   }
 
-  Future<void> addSnippet({
-    required DateTime occurredAt,
-    required String text,
-    required String mood,
-    required List<XFile> images,
-    required List<String> voiceMemoLocations,
-    required String locationLabel,
-    required String weatherLabel,
-    ChosenPlace? place,
-  }) async {
+  /// Saves a new note. The dialog stays open if this fails, so it keeps the
+  /// new voice memos; only the photo copies made here are cleaned up.
+  Future<void> addSnippet(SnippetDraft draft) async {
     final current = state.requireValue;
-    if (current.isAddingSnippet) return;
-
-    state = AsyncData(current.copyWith(isAddingSnippet: true));
-    final storedImages = <String>[];
-    var savedToDatabase = false;
+    final occurredAt = draft.occurredAt;
+    // The note belongs to the day it happened on, even when midnight passed
+    // while it was being written.
+    final dateKey = formatDateKey(occurredAt);
+    final images = await _copySnippetImages(dateKey, draft.newImages);
     try {
-      storedImages.addAll(await _copySnippetImages(current.dateKey, images));
-      await _mediaEncryption.encryptFiles(voiceMemoLocations);
+      await _mediaEncryption.encryptFiles(draft.newVoiceMemoLocations);
       // A note moved to an earlier time gets the place and weather recorded
       // then, not where the user is now.
       final earlier =
           DateTime.now().difference(occurredAt) >= const Duration(minutes: 1)
-          ? await _database.timelineContextAt(current.dateKey, occurredAt)
+          ? await _database.timelineContextAt(dateKey, occurredAt)
           : null;
       // A place the user picked wins over where the phone thought they were.
+      final place = draft.place;
       final locationSnapshotId = place != null
           ? await _saveChosenPlace(occurredAt, place)
           : earlier != null
           ? earlier.locationSnapshotId
-          : await _saveLocationSnapshot(current, occurredAt, locationLabel);
-      final weatherSnapshotId = earlier != null
-          ? earlier.weatherSnapshotId
-          : await _saveWeatherSnapshot(current, weatherLabel);
+          : await _saveLocationSnapshot(current, occurredAt);
       await _database.addTimelineItem(
-        current.dateKey,
+        dateKey,
         occurredAt: occurredAt,
-        textData: text.trim(),
-        mood: mood,
-        media: _mediaInputs(storedImages, voiceMemoLocations),
+        textData: draft.text.trim(),
+        mood: draft.mood,
+        media: _mediaInputs(images, draft.newVoiceMemoLocations),
         locationSnapshotId: locationSnapshotId,
-        weatherSnapshotId: weatherSnapshotId,
+        weatherSnapshotId: earlier != null
+            ? earlier.weatherSnapshotId
+            : await _saveWeatherSnapshot(current),
       );
-      savedToDatabase = true;
-      await _reloadEntry(current.dateKey);
     } catch (_) {
-      if (!savedToDatabase) {
-        for (final location in [...storedImages, ...voiceMemoLocations]) {
-          await deleteFileIfPresent(location);
-        }
-      }
-      final latest = state.value;
-      if (latest != null) {
-        state = AsyncData(latest.copyWith(isAddingSnippet: false));
-      }
+      await deleteFilesIfPresent(images);
       rethrow;
+    }
+    if (dateKey == current.dateKey) {
+      await _reloadAfterSave(dateKey);
+    } else {
+      ref.invalidateSelf();
     }
   }
 
   // Looks up the original snippet even when its date is no longer Today.
   Future<TimelineItem?> findSnippet(String dateKey, int itemId) async {
     final rows = await _database.getTimelineItems(dateKey, itemId: itemId);
-    if (rows.isEmpty) return null;
-    return TimelineItem.fromRow(rows.single, todayDateKey: dateKey);
+    return rows.isEmpty ? null : _itemFromRow(rows.single, dateKey);
   }
 
-  Future<void> updateSnippet({
-    required TimelineItem original,
-    required DateTime occurredAt,
-    required String text,
-    required String mood,
-    required List<String> retainedImageLocations,
-    required List<XFile> newImages,
-    required List<String> retainedVoiceMemoLocations,
-    required List<String> newVoiceMemoLocations,
-    ChosenPlace? place,
-  }) async {
+  /// Saves changes to a note, or to what the user added to an automatic item.
+  Future<void> updateSnippet(TimelineItem original, SnippetDraft draft) async {
     await future;
-    final current = state.requireValue;
-    if (current.isAddingSnippet) {
-      await deleteFilesIfPresent(newVoiceMemoLocations);
-      throw StateError('Another snippet is being saved.');
-    }
-
-    state = AsyncData(current.copyWith(isAddingSnippet: true));
-    final copiedImages = <String>[];
-    var savedToDatabase = false;
+    final occurredAt = draft.occurredAt;
+    final newImages = await _copySnippetImages(
+      original.dateKey,
+      draft.newImages,
+    );
+    // A note moved to another time takes the place and weather from then.
+    final moved = !original.isAutomatic && occurredAt != original.occurredAt;
+    final place = draft.place;
     try {
-      copiedImages.addAll(
-        await _copySnippetImages(original.dateKey, newImages),
-      );
-      await _mediaEncryption.encryptFiles(newVoiceMemoLocations);
-      final finalImages = [...retainedImageLocations, ...copiedImages];
-      final finalVoiceMemos = [
-        ...retainedVoiceMemoLocations,
-        ...newVoiceMemoLocations,
-      ];
-      // A note moved to another time takes the place and weather from then.
-      final moved = !original.isAutomatic && occurredAt != original.occurredAt;
+      await _mediaEncryption.encryptFiles(draft.newVoiceMemoLocations);
+      final locationSnapshotId = place == null
+          ? null
+          : await _correctLocation(original, occurredAt, place);
       await _database.updateTimelineItem(
         original.id,
         date: original.dateKey,
-        text: text.trim(),
+        text: draft.text.trim(),
         isAutomatic: original.isAutomatic,
-        mood: mood,
-        media: _mediaInputs(finalImages, finalVoiceMemos),
+        mood: draft.mood,
+        media: _mediaInputs(
+          [...draft.retainedImageLocations, ...newImages],
+          [...draft.retainedVoiceMemoLocations, ...draft.newVoiceMemoLocations],
+        ),
         movedTo: moved ? occurredAt : null,
+        locationSnapshotId: locationSnapshotId,
       );
-      if (place != null) await _changeLocation(original, occurredAt, place);
-      savedToDatabase = true;
-
-      final removedLocations = <String>[
-        ...original.imageLocations.where(
-          (location) => !retainedImageLocations.contains(location),
-        ),
-        ...original.voiceMemoLocations.where(
-          (location) => !retainedVoiceMemoLocations.contains(location),
-        ),
-      ];
-      for (final location in removedLocations) {
-        await deleteFileIfPresent(location);
-      }
-      if (state.value?.dateKey == original.dateKey) {
-        await _reloadEntry(original.dateKey);
-      }
     } catch (_) {
-      if (!savedToDatabase) {
-        for (final location in [...copiedImages, ...newVoiceMemoLocations]) {
-          await deleteFileIfPresent(location);
-        }
-      }
+      await deleteFilesIfPresent(newImages);
       rethrow;
-    } finally {
-      final latest = state.value;
-      if (latest != null && latest.isAddingSnippet) {
-        state = AsyncData(latest.copyWith(isAddingSnippet: false));
-      }
+    }
+
+    final kept = {
+      ...draft.retainedImageLocations,
+      ...draft.retainedVoiceMemoLocations,
+    };
+    await deleteFilesIfPresent(
+      _mediaOf(original).where((location) => !kept.contains(location)),
+    );
+    if (state.value?.dateKey == original.dateKey) {
+      await _reloadAfterSave(original.dateKey);
+    }
+  }
+
+  // The note is already saved here, so a failed reload must not tell the
+  // dialog that saving failed; the page loads again and shows any error.
+  Future<void> _reloadAfterSave(String dateKey) async {
+    try {
+      await _reloadEntry(dateKey);
+    } catch (_) {
+      ref.invalidateSelf();
     }
   }
 
   // Deletes one timeline item, or every update in a grouped stay card.
   Future<void> deleteSnippets(List<TimelineItem> items) async {
-    final current = state.requireValue;
+    final dateKey = state.requireValue.dateKey;
     try {
       for (final item in items) {
-        await _database.deleteTimelineItem(item.id, current.dateKey);
-        for (final location in [
-          ...item.imageLocations,
-          ...item.voiceMemoLocations,
-        ]) {
-          await deleteFileIfPresent(location);
-        }
+        await _database.deleteTimelineItem(item.id, dateKey);
+        await deleteFilesIfPresent(_mediaOf(item));
       }
     } finally {
-      await _reloadEntry(current.dateKey);
+      await _reloadEntry(dateKey);
     }
   }
+
+  List<String> _mediaOf(TimelineItem item) => [
+    ...item.imageLocations,
+    ...item.voiceMemoLocations,
+  ];
 
   Future<void> setMood(String mood) async {
     final current = state.requireValue;
@@ -434,30 +415,37 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     }
   }
 
-  Future<void> deleteImage(String imageLocation) async {
-    final current = state.requireValue;
-    await _database.deleteImage(current.dateKey, imageLocation);
-    await deleteFileIfPresent(imageLocation);
-    await _reloadEntry(current.dateKey);
-  }
+  Future<void> deleteImage(String imageLocation) =>
+      _deleteMedia(imageLocation, DiaryMediaTable.imageType);
 
-  Future<void> deleteVoiceMemo(String audioLocation) async {
-    final current = state.requireValue;
-    await _database.deleteVoiceMemo(current.dateKey, audioLocation);
-    await deleteFileIfPresent(audioLocation);
-    await _reloadEntry(current.dateKey);
+  Future<void> deleteVoiceMemo(String audioLocation) =>
+      _deleteMedia(audioLocation, DiaryMediaTable.voiceMemoType);
+
+  Future<void> _deleteMedia(String location, String mediaType) async {
+    final dateKey = state.requireValue.dateKey;
+    await _database.deleteEntryMedia(
+      dateKey,
+      location: location,
+      mediaType: mediaType,
+    );
+    await deleteFileIfPresent(location);
+    await _reloadEntry(dateKey);
   }
 
   Future<void> addVoiceMemo(String audioLocation) async {
-    final current = state.requireValue;
+    final dateKey = state.requireValue.dateKey;
     try {
       await _mediaEncryption.encryptFile(audioLocation);
-      await _database.addVoiceMemo(current.dateKey, audioLocation);
+      await _database.addEntryMedia(
+        dateKey,
+        location: audioLocation,
+        mediaType: DiaryMediaTable.voiceMemoType,
+      );
     } catch (_) {
       await deleteFileIfPresent(audioLocation);
       rethrow;
     }
-    await _reloadEntry(current.dateKey);
+    await _reloadEntry(dateKey);
   }
 
   void refresh() => ref.invalidateSelf();
@@ -496,7 +484,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
   }
 
   Future<TodayState> _loadToday(String dateKey, DateTime date) async {
-    final entry = await _database.getEntry(dateKey, readOnly: true);
+    final entry = await _database.readEntry(dateKey);
     final timelineRows = await _database.getTimelineItems(dateKey);
     final activeVisit = await _trackingDatabase.getActiveVisit();
     final activeTrip = activeVisit == null
@@ -517,6 +505,8 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
           );
           return movedAt?.isAfter(activeArrival) ?? false;
         });
+    // "Here since" is the open visit's arrival, unless the user has moved on
+    // since. Without a visit, the timeline says, except during a trip.
     final currentStaySince = activeVisit == null
         ? activeTrip == null
               ? _stayStartFromTimeline(timelineRows)
@@ -524,22 +514,13 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
         : movedSinceArrival
         ? null
         : activeArrival?.toLocal();
-    final images = (entry?['images_loc'] as List<Object?>? ?? const [])
-        .whereType<String>()
-        .toList(growable: false);
-    final voiceMemos = (entry?['voice_memos_loc'] as List<Object?>? ?? const [])
-        .whereType<String>()
-        .toList(growable: false);
-    final timelineMedia = timelineRows.expand(
-      (row) => (row['media'] as List<Object?>? ?? const [])
-          .whereType<Map<String, Object?>>()
-          .map((media) => media['location'])
-          .whereType<String>(),
-    );
+    final images = entry?['images_loc'] as List<String>? ?? const [];
+    final voiceMemos = entry?['voice_memos_loc'] as List<String>? ?? const [];
+    final items = [for (final row in timelineRows) _itemFromRow(row, dateKey)];
     await _mediaEncryption.encryptFiles([
       ...images,
       ...voiceMemos,
-      ...timelineMedia,
+      ...items.expand(_mediaOf),
     ]);
 
     return TodayState(
@@ -552,11 +533,16 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       imageLocations: images,
       voiceMemoLocations: voiceMemos,
       currentStaySince: currentStaySince,
-      timelineItems: timelineRows
-          .map((row) => TimelineItem.fromRow(row, todayDateKey: dateKey))
-          .toList(growable: false),
+      timelineItems: items,
     );
   }
+
+  TimelineItem _itemFromRow(DiaryEntryMap row, String dateKey) =>
+      TimelineItem.fromRow(
+        row,
+        todayDateKey: dateKey,
+        useFahrenheit: ref.read(useFahrenheitProvider),
+      );
 
   // Uses today's latest arrival or baseline until movement is detected.
   DateTime? _stayStartFromTimeline(List<DiaryEntryMap> rows) {
@@ -576,15 +562,14 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
     return null;
   }
 
-  Future<void> _loadWeatherAfterBuild(
-    String dateKey,
-    TemperatureUnit temperatureUnit,
-  ) async {
+  Future<void> _loadWeatherAfterBuild(String dateKey) async {
     await Future<void>.delayed(Duration.zero);
+    if (!ref.mounted) return;
     _weatherLoadedAt = DateTime.now();
     final weatherLocation = await _weatherLocationService.loadCurrent(
-      useFahrenheit: temperatureUnit == TemperatureUnit.fahrenheit,
+      useFahrenheit: ref.read(useFahrenheitProvider),
     );
+    if (!ref.mounted) return;
     var label = namedLocationLabel(weatherLocation.location);
     final latitude = weatherLocation.latitude;
     final longitude = weatherLocation.longitude;
@@ -601,7 +586,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
         label = namedLocationLabel(recorded.label);
       }
     }
-    final current = state.value;
+    final current = ref.mounted ? state.value : null;
     if (current == null || current.dateKey != dateKey) return;
     state = AsyncData(
       current.copyWith(
@@ -634,7 +619,11 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       images,
     )) {
       try {
-        await _database.addImage(dateKey, destination);
+        await _database.addEntryMedia(
+          dateKey,
+          location: destination,
+          mediaType: DiaryMediaTable.imageType,
+        );
         picked.add(destination);
       } catch (_) {
         await deleteFileIfPresent(destination);
@@ -665,9 +654,10 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
   }
 
   // Corrects where an item happened. An automatic stop renames its place, so
-  // every card there (arrived, left, Day started) and its photo change too;
-  // a note or a passing update just takes the picked place.
-  Future<void> _changeLocation(
+  // every card there (arrived, left, Day started) and its photo change too.
+  // A note or a passing update takes the picked place for itself: that is
+  // the returned snapshot.
+  Future<int?> _correctLocation(
     TimelineItem item,
     DateTime occurredAt,
     ChosenPlace place,
@@ -681,10 +671,9 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
         longitude: place.longitude,
         googlePlaceId: place.googlePlaceId,
       );
-      if (corrected) return;
+      if (corrected) return null;
     }
-    final snapshotId = await _saveChosenPlace(occurredAt, place);
-    await _database.setTimelineItemLocation(item.id, snapshotId);
+    return _saveChosenPlace(occurredAt, place);
   }
 
   Future<int> _saveChosenPlace(DateTime occurredAt, ChosenPlace place) =>
@@ -707,13 +696,12 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
   Future<int?> _saveLocationSnapshot(
     TodayState current,
     DateTime occurredAt,
-    String locationLabel,
   ) async {
     final latitude = current.latitude;
     final longitude = current.longitude;
     if (latitude == null || longitude == null) return null;
 
-    final cleanLabel = _usableContextLabel(locationLabel);
+    final cleanLabel = _usableContextLabel(current.locationLabel);
     final fallbackLabel =
         '${latitude.toStringAsFixed(4)}, '
         '${longitude.toStringAsFixed(4)}';
@@ -726,10 +714,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
   }
 
   // Saves the current structured weather data and its display label.
-  Future<int?> _saveWeatherSnapshot(
-    TodayState current,
-    String weatherLabel,
-  ) async {
+  Future<int?> _saveWeatherSnapshot(TodayState current) async {
     final latitude = current.latitude;
     final longitude = current.longitude;
     final weather = current.weatherContext?.snapshot;
@@ -739,7 +724,7 @@ class TodayViewModel extends AsyncNotifier<TodayState> {
       weather,
       latitude: latitude,
       longitude: longitude,
-      label: _usableContextLabel(weatherLabel),
+      label: _usableContextLabel(current.weatherLabel),
     );
   }
 

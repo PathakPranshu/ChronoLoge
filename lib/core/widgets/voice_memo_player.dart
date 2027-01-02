@@ -7,6 +7,7 @@ import 'package:just_audio/just_audio.dart';
 import '../services/media_encryption_provider.dart';
 import '../utils/file_helpers.dart';
 import '../themes/app_tokens.dart';
+import 'messages.dart';
 
 /// Plays one encrypted voice memo.
 ///
@@ -23,7 +24,12 @@ class VoiceMemoPlayer extends ConsumerStatefulWidget {
 
   final String audioLocation;
   final int memoNumber;
+
+  /// Shows a delete button; only used together with [showProgress].
   final VoidCallback? onDelete;
+
+  /// The larger player, with a position slider and the duration. Timeline
+  /// cards use the small one.
   final bool showProgress;
 
   @override
@@ -51,34 +57,21 @@ class _VoiceMemoPlayerState extends ConsumerState<VoiceMemoPlayer> {
       child: StreamBuilder<PlayerState>(
         stream: _player.playerStateStream,
         builder: (context, snapshot) {
-          final isPlaying = snapshot.data?.playing ?? false;
-
-          if (widget.showProgress) {
-            return _buildDetailedPlayer(context, isPlaying);
-          }
-          return _buildSimplePlayer(isPlaying);
+          final isPlaying =
+              snapshot.data?.playing == true &&
+              snapshot.data?.processingState != ProcessingState.completed;
+          return widget.showProgress
+              ? _buildDetailedPlayer(context, isPlaying)
+              : ListTile(
+                  dense: true,
+                  leading: _playButton(isPlaying),
+                  title: Text('Voice memo ${widget.memoNumber}'),
+                );
         },
       ),
     );
   }
 
-  // A small player used inside timeline cards and entry pages.
-  Widget _buildSimplePlayer(bool isPlaying) {
-    return ListTile(
-      dense: true,
-      leading: _playButton(isPlaying),
-      title: Text('Voice memo ${widget.memoNumber}'),
-      trailing: widget.onDelete == null
-          ? null
-          : IconButton(
-              tooltip: 'Delete voice memo',
-              onPressed: widget.onDelete,
-              icon: const Icon(Icons.close_rounded),
-            ),
-    );
-  }
-
-  // A larger player used on Today, including seek and duration controls.
   Widget _buildDetailedPlayer(BuildContext context, bool isPlaying) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -165,30 +158,33 @@ class _VoiceMemoPlayerState extends ConsumerState<VoiceMemoPlayer> {
     try {
       if (!_isLoaded) {
         setState(() => _isPreparing = true);
-        _temporaryPlaybackPath = await ref
+        final copy = await ref
             .read(mediaEncryptionServiceProvider)
             .createPlaybackCopy(widget.audioLocation);
-        await _player.setFilePath(_temporaryPlaybackPath!);
-        _isLoaded = true;
+        if (!mounted) return await deleteFileIfPresent(copy);
+        _temporaryPlaybackPath = copy;
+        await _player.setFilePath(copy);
+        if (!mounted) return;
+        setState(() {
+          _isLoaded = true;
+          _isPreparing = false;
+        });
       }
 
+      // A finished memo still counts as playing, so it only needs to go back
+      // to the start. play() returns when the memo ends or is paused.
       if (_player.processingState == ProcessingState.completed) {
         await _player.seek(Duration.zero);
-      }
-
-      if (_player.playing) {
+        if (!_player.playing) await _player.play();
+      } else if (_player.playing) {
         await _player.pause();
       } else {
         await _player.play();
       }
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('This voice memo could not be played.')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isPreparing = false);
+      if (!mounted) return;
+      setState(() => _isPreparing = false);
+      showMessage(context, 'This voice memo could not be played.');
     }
   }
 

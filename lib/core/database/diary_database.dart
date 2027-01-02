@@ -55,11 +55,10 @@ class DiaryMediaInput {
 ///
 /// Views never run SQL directly. They call a view model, which calls this class.
 class DiaryDatabase {
-  static const _placePhotoAccuracy =
-      'location.${LocationSnapshotsTable.accuracyMetres}';
+  const DiaryDatabase(this._appDatabase);
 
-  // "Day started" counts too: on a day spent where the last one ended, it is
-  // the only card at the place, and the Today banner uses its photo.
+  final AppDatabase _appDatabase;
+
   // An item's location. "Day started" at a place reached the day before has
   // none of its own: it uses the one saved on arriving there, and so shows
   // the arrival card's photo without looking it up again.
@@ -78,17 +77,17 @@ class DiaryDatabase {
     )
   ''';
 
+  // Stops that may show a Google photo. "Day started" counts too: on a day
+  // spent where the last one ended, it is the only card at the place, and the
+  // Today banner uses its photo.
   static const _placePhotoStop =
       '''
     timeline.${DiaryTimelineItemsTable.source} = 'automatic'
     AND timeline.${DiaryTimelineItemsTable.eventType} IN ('arrival', 'new_place', 'location_change', 'day_baseline')
     AND COALESCE(place.${PlacesTable.isUserNamed}, 0) = 0
   ''';
-  // Creates a diary data-access layer backed by the shared app database.
-  const DiaryDatabase(this._appDatabase);
 
-  final AppDatabase _appDatabase;
-
+  // A day the user hasn't written about, so an AI summary may fill it in.
   static const _emptySummary =
       '${DiaryEntriesTable.deletedAt} IS NULL AND '
       '${DiaryEntriesTable.summaryGeneratedAt} IS NULL AND ${DiaryEntriesTable.richText} IS NULL AND '
@@ -173,14 +172,7 @@ class DiaryDatabase {
     );
   }
 
-  // Returns a saved entry or an empty editable entry when one does not exist.
-  Future<DiaryEntryMap?> getEntry(String date, {bool readOnly = false}) async {
-    final entry = await readEntry(date);
-    if (entry != null || readOnly) return entry;
-    return _emptyEntry(date);
-  }
-
-  // Reads a saved entry for a date without creating a default entry.
+  // Reads a day's entry, or null when there is none or it is in Trash.
   Future<DiaryEntryMap?> readEntry(String date) async {
     final database = await _appDatabase.database;
     final rows = await database.query(
@@ -205,19 +197,21 @@ class DiaryDatabase {
     };
   }
 
-  // Updates the diary text for a date, creating the entry when necessary.
-  Future<void> changeText(String date, String textData) {
-    return _changeValue(date, DiaryEntriesTable.textData, textData);
-  }
-
-  // Updates the diary title for a date, creating the entry when necessary.
-  Future<void> changeTitle(String date, String title) {
-    return _changeValue(date, DiaryEntriesTable.title, title);
-  }
-
   // Updates the diary mood for a date, creating the entry when necessary.
-  Future<void> changeMood(String date, String mood) {
-    return _changeValue(date, DiaryEntriesTable.mood, mood);
+  Future<void> changeMood(String date, String mood) async {
+    final database = await _appDatabase.database;
+    await database.transaction((transaction) async {
+      await _ensureEntry(transaction, date, byUser: true);
+      await transaction.update(
+        DiaryEntriesTable.name,
+        {
+          DiaryEntriesTable.mood: mood,
+          DiaryEntriesTable.updatedAt: _timestamp(),
+        },
+        where: '${DiaryEntriesTable.date} = ?',
+        whereArgs: [date],
+      );
+    });
   }
 
   // Updates the manual title and text together, creating the entry if needed.
@@ -231,7 +225,7 @@ class DiaryDatabase {
   }) async {
     final database = await _appDatabase.database;
     await database.transaction((transaction) async {
-      await _ensureEntry(transaction, date);
+      await _ensureEntry(transaction, date, byUser: true);
       for (final item in attachments) {
         await _addSummaryMedia(transaction, date, item.location, item.type);
       }
@@ -250,7 +244,6 @@ class DiaryDatabase {
           DiaryEntriesTable.richText: stored,
           DiaryEntriesTable.mood: ?mood,
           DiaryEntriesTable.updatedAt: _timestamp(),
-          DiaryEntriesTable.deletedAt: null,
         },
         where: '${DiaryEntriesTable.date} = ?',
         whereArgs: [date],
@@ -276,7 +269,7 @@ class DiaryDatabase {
   }) async {
     final database = await _appDatabase.database;
     return database.transaction((transaction) async {
-      await _ensureEntry(transaction, date);
+      await _ensureEntry(transaction, date, byUser: source == 'snippet');
       final id = await transaction.insert(DiaryTimelineItemsTable.name, {
         DiaryTimelineItemsTable.entryDate: date,
         DiaryTimelineItemsTable.occurredAt: occurredAt
@@ -515,21 +508,8 @@ class DiaryDatabase {
   // Replaces the editable content and media for one timeline item. A note's
   // text lives in text_data; on an automatic item the user's words go to
   // user_note so the automatic text is kept. A note given a new time
-  // ([movedTo]) also takes the place and weather recorded at that time.
-  /// Points one note or automatic update at a location the user picked.
-  Future<void> setTimelineItemLocation(
-    int itemId,
-    int locationSnapshotId,
-  ) async {
-    final database = await _appDatabase.database;
-    await database.update(
-      DiaryTimelineItemsTable.name,
-      {DiaryTimelineItemsTable.locationSnapshotId: locationSnapshotId},
-      where: '${DiaryTimelineItemsTable.id} = ?',
-      whereArgs: [itemId],
-    );
-  }
-
+  // ([movedTo]) also takes the place and weather recorded at that time, unless
+  // the user picked the place themselves ([locationSnapshotId]).
   Future<void> updateTimelineItem(
     int id, {
     required String date,
@@ -538,6 +518,7 @@ class DiaryDatabase {
     required String mood,
     required List<DiaryMediaInput> media,
     DateTime? movedTo,
+    int? locationSnapshotId,
   }) async {
     final context = movedTo == null
         ? null
@@ -561,6 +542,7 @@ class DiaryDatabase {
             DiaryTimelineItemsTable.weatherSnapshotId:
                 context.weatherSnapshotId,
           },
+          DiaryTimelineItemsTable.locationSnapshotId: ?locationSnapshotId,
         },
         where:
             '${DiaryTimelineItemsTable.id} = ? AND '
@@ -668,6 +650,7 @@ class DiaryDatabase {
         ) THEN location.${LocationSnapshotsTable.id} IS NOT NULL
         END AS can_load_place_photo,
         trip.${TripsTable.transportMode} AS transport_mode,
+        trip.${TripsTable.distanceMetres} AS trip_metres,
         COALESCE(weather.${WeatherSnapshotsTable.weatherLabel}, '')
           AS weather_label
       FROM ${DiaryTimelineItemsTable.name} timeline
@@ -765,6 +748,7 @@ class DiaryDatabase {
             'map_latitude': row['map_latitude'],
             'map_longitude': row['map_longitude'],
             'transport_mode': row['transport_mode'],
+            'trip_metres': row['trip_metres'],
             'event_type': row[DiaryTimelineItemsTable.eventType],
             'at_saved_place': row['at_saved_place'] == 1,
             'location_snapshot_id':
@@ -785,7 +769,7 @@ class DiaryDatabase {
     final database = await _appDatabase.database;
     final rows = await database.rawQuery(
       '''
-      SELECT location.*, $_placePhotoAccuracy AS photo_accuracy
+      SELECT location.*
       FROM ${DiaryTimelineItemsTable.name} timeline
       JOIN ${DiaryEntriesTable.name} entry
         ON entry.${DiaryEntriesTable.date} = timeline.${DiaryTimelineItemsTable.entryDate}
@@ -806,7 +790,8 @@ class DiaryDatabase {
       recordedAt: row[LocationSnapshotsTable.recordedAt]! as String,
       latitude: (row[LocationSnapshotsTable.latitude]! as num).toDouble(),
       longitude: (row[LocationSnapshotsTable.longitude]! as num).toDouble(),
-      accuracyMetres: (row['photo_accuracy'] as num?)?.toDouble(),
+      accuracyMetres: (row[LocationSnapshotsTable.accuracyMetres] as num?)
+          ?.toDouble(),
       placeId: row[LocationSnapshotsTable.googlePlaceId] as String?,
     );
   }
@@ -856,62 +841,6 @@ class DiaryDatabase {
     };
   }
 
-  // Writes one supported entry column inside a transaction.
-  Future<void> _changeValue(String date, String column, String value) async {
-    final database = await _appDatabase.database;
-    await database.transaction((transaction) async {
-      await _ensureEntry(transaction, date);
-      await transaction.update(
-        DiaryEntriesTable.name,
-        {
-          column: value,
-          if (column == DiaryEntriesTable.textData)
-            DiaryEntriesTable.richText: null,
-          DiaryEntriesTable.updatedAt: _timestamp(),
-          DiaryEntriesTable.deletedAt: null,
-        },
-        where: '${DiaryEntriesTable.date} = ?',
-        whereArgs: [date],
-      );
-    });
-  }
-
-  // Adds an ordered image location to the entry for a date.
-  Future<void> addImage(String date, String imageLocation) async {
-    return addEntryMedia(
-      date,
-      location: imageLocation,
-      mediaType: DiaryMediaTable.imageType,
-    );
-  }
-
-  // Removes an image location from the entry for a date.
-  Future<void> deleteImage(String date, String imageLocation) async {
-    return deleteEntryMedia(
-      date,
-      location: imageLocation,
-      mediaType: DiaryMediaTable.imageType,
-    );
-  }
-
-  // Adds an ordered voice memo location to the entry for a date.
-  Future<void> addVoiceMemo(String date, String audioLocation) async {
-    return addEntryMedia(
-      date,
-      location: audioLocation,
-      mediaType: DiaryMediaTable.voiceMemoType,
-    );
-  }
-
-  // Removes a voice memo location from the entry for a date.
-  Future<void> deleteVoiceMemo(String date, String audioLocation) async {
-    return deleteEntryMedia(
-      date,
-      location: audioLocation,
-      mediaType: DiaryMediaTable.voiceMemoType,
-    );
-  }
-
   // Adds one ordered media file of any type to a diary summary.
   Future<void> addEntryMedia(
     String date, {
@@ -923,7 +852,7 @@ class DiaryDatabase {
     }
     final database = await _appDatabase.database;
     await database.transaction((transaction) async {
-      await _ensureEntry(transaction, date);
+      await _ensureEntry(transaction, date, byUser: true);
       await _addSummaryMedia(transaction, date, location, mediaType);
       await _touchEntry(transaction, date);
     });
@@ -994,15 +923,14 @@ class DiaryDatabase {
   // Returns every persisted media path for encryption migration.
   Future<List<String>> getAllMediaLocations() async {
     final database = await _appDatabase.database;
-    final mediaRows = await database.query(
+    final rows = await database.query(
       DiaryMediaTable.name,
+      distinct: true,
       columns: [DiaryMediaTable.mediaLocation],
     );
-    return <String>{
-      ...mediaRows
-          .map((row) => row[DiaryMediaTable.mediaLocation])
-          .whereType<String>(),
-    }.toList(growable: false);
+    return [
+      for (final row in rows) row[DiaryMediaTable.mediaLocation]! as String,
+    ];
   }
 
   // Checks for any local diary, including timeline-only and trashed entries.
@@ -1139,66 +1067,34 @@ class DiaryDatabase {
     );
   }
 
-  // Permanently deletes one entry and returns its media files for cleanup.
-  Future<List<String>> permanentlyDeleteEntry(String date) async {
-    final database = await _appDatabase.database;
-    return database.transaction((transaction) async {
-      final rows = await transaction.query(
-        DiaryEntriesTable.name,
-        columns: [DiaryEntriesTable.date],
-        where:
-            '${DiaryEntriesTable.date} = ? AND '
-            '${DiaryEntriesTable.deletedAt} IS NOT NULL',
-        whereArgs: [date],
-        limit: 1,
-      );
-      if (rows.isEmpty) return <String>[];
-      return _permanentlyDeleteDates(transaction, [date]);
-    });
+  // The three ways of emptying Trash. Each returns the media files of the
+  // deleted days, which the caller then removes from the phone.
+  Future<List<String>> permanentlyDeleteEntry(String date) =>
+      _deleteTrashed('${DiaryEntriesTable.date} = ?', [date]);
+
+  Future<List<String>> emptyTrash() => _deleteTrashed('1 = 1', const []);
+
+  // Days that have been in Trash for 30 days.
+  Future<List<String>> deleteExpiredTrash() {
+    final cutoff = DateTime.now().toUtc().subtract(const Duration(days: 30));
+    return _deleteTrashed('${DiaryEntriesTable.deletedAt} <= ?', [
+      cutoff.toIso8601String(),
+    ]);
   }
 
-  // Permanently deletes trash older than 30 days and returns its media files.
-  Future<List<String>> deleteExpiredTrash() async {
-    final cutoff = DateTime.now()
-        .toUtc()
-        .subtract(const Duration(days: 30))
-        .toIso8601String();
+  // Permanently deletes the trashed days that match [where].
+  Future<List<String>> _deleteTrashed(String where, List<Object?> args) async {
     final database = await _appDatabase.database;
     return database.transaction((transaction) async {
       final rows = await transaction.query(
         DiaryEntriesTable.name,
         columns: [DiaryEntriesTable.date],
-        where:
-            '${DiaryEntriesTable.deletedAt} IS NOT NULL AND '
-            '${DiaryEntriesTable.deletedAt} <= ?',
-        whereArgs: [cutoff],
+        where: '${DiaryEntriesTable.deletedAt} IS NOT NULL AND $where',
+        whereArgs: args,
       );
-      return _permanentlyDeleteDates(
-        transaction,
-        rows
-            .map((row) => row[DiaryEntriesTable.date])
-            .whereType<String>()
-            .toList(growable: false),
-      );
-    });
-  }
-
-  // Permanently deletes every entry currently in Trash.
-  Future<List<String>> emptyTrash() async {
-    final database = await _appDatabase.database;
-    return database.transaction((transaction) async {
-      final rows = await transaction.query(
-        DiaryEntriesTable.name,
-        columns: [DiaryEntriesTable.date],
-        where: '${DiaryEntriesTable.deletedAt} IS NOT NULL',
-      );
-      return _permanentlyDeleteDates(
-        transaction,
-        rows
-            .map((row) => row[DiaryEntriesTable.date])
-            .whereType<String>()
-            .toList(growable: false),
-      );
+      return _permanentlyDeleteDates(transaction, [
+        for (final row in rows) row[DiaryEntriesTable.date]! as String,
+      ]);
     });
   }
 
@@ -1354,14 +1250,27 @@ class DiaryDatabase {
     return rows.map(_mediaFromRow).toList(growable: false);
   }
 
-  // Inserts a blank entry when the requested date does not exist.
-  Future<void> _ensureEntry(DatabaseExecutor database, String date) async {
+  // Creates the day when it doesn't exist yet. Something the user adds
+  // ([byUser]) also takes the day out of Trash; otherwise it would be saved
+  // but stay hidden, then be deleted for good along with the trashed day.
+  Future<void> _ensureEntry(
+    DatabaseExecutor database,
+    String date, {
+    bool byUser = false,
+  }) async {
     final now = _timestamp();
     await database.insert(DiaryEntriesTable.name, {
       DiaryEntriesTable.date: date,
       DiaryEntriesTable.createdAt: now,
       DiaryEntriesTable.updatedAt: now,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    if (!byUser) return;
+    await database.update(
+      DiaryEntriesTable.name,
+      {DiaryEntriesTable.deletedAt: null},
+      where: '${DiaryEntriesTable.date} = ?',
+      whereArgs: [date],
+    );
   }
 
   // Refreshes the updated timestamp after an entry-related change.
@@ -1413,39 +1322,19 @@ class DiaryDatabase {
     Map<String, Object?> row,
     List<DiaryEntryMap> media,
   ) {
-    final imageLocations = media
-        .where((item) => item['type'] == DiaryMediaTable.imageType)
-        .map((item) => item['location'])
-        .whereType<String>()
-        .toList(growable: false);
-    final voiceMemoLocations = media
-        .where((item) => item['type'] == DiaryMediaTable.voiceMemoType)
-        .map((item) => item['location'])
-        .whereType<String>()
-        .toList(growable: false);
+    List<String> locationsOf(String type) => [
+      for (final item in media)
+        if (item['type'] == type) item['location']! as String,
+    ];
     return {
       'date': row[DiaryEntriesTable.date],
       'title': row[DiaryEntriesTable.title],
       'text_data': row[DiaryEntriesTable.textData],
       'media': media,
-      'images_loc': imageLocations,
-      'voice_memos_loc': voiceMemoLocations,
+      'images_loc': locationsOf(DiaryMediaTable.imageType),
+      'voice_memos_loc': locationsOf(DiaryMediaTable.voiceMemoType),
       'mood': row[DiaryEntriesTable.mood],
       'deleted_at': row[DiaryEntriesTable.deletedAt],
-    };
-  }
-
-  // Builds an unsaved blank entry for the requested date.
-  DiaryEntryMap _emptyEntry(String date) {
-    return {
-      'date': date,
-      'title': '',
-      'text_data': '',
-      'media': <DiaryEntryMap>[],
-      'images_loc': <String>[],
-      'voice_memos_loc': <String>[],
-      'mood': '',
-      'deleted_at': null,
     };
   }
 

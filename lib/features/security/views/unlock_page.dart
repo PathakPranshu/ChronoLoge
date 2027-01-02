@@ -30,24 +30,41 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
   bool _checking = false;
   bool _biometricsEnabled = false;
   bool _biometricPromptOpen = false;
+  bool _prompted = false;
+  late final AppLifecycleListener _lifecycle;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    _loadAndPromptBiometrics();
+    _lifecycle = AppLifecycleListener(onResume: _promptBiometricsOnce);
+    _loadBiometrics();
   }
 
-  Future<void> _loadAndPromptBiometrics() async {
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadBiometrics() async {
     final service = ref.read(appLockServiceProvider);
     final enabled =
         await service.isBiometricEnabled(widget.userId) &&
         await service.canUseBiometrics();
     if (!mounted) return;
     setState(() => _biometricsEnabled = enabled);
-    if (enabled) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _useBiometrics());
-    }
+    _promptBiometricsOnce();
+  }
+
+  // Asks by itself once. The app often locks with the screen off, so this can
+  // be when the user comes back.
+  void _promptBiometricsOnce() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    final visible = state == null || state == AppLifecycleState.resumed;
+    if (!_biometricsEnabled || _prompted || !visible) return;
+    _prompted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _useBiometrics());
   }
 
   Future<void> _useBiometrics() async {
@@ -89,6 +106,7 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
       return;
     }
 
+    // Keep the wrong digits on screen for a moment, then start over.
     HapticFeedback.heavyImpact();
     setState(() {
       _checking = false;

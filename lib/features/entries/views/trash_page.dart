@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/database/diary_database.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
+import '../../../core/widgets/messages.dart';
 import '../viewmodels/trash_view_model.dart';
 import '../../../core/themes/app_tokens.dart';
 
@@ -31,13 +32,8 @@ class TrashPage extends ConsumerWidget {
       ),
       body: trash.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, stackTrace) => Center(
-          child: FilledButton.tonalIcon(
-            onPressed: () => ref.invalidate(trashViewModelProvider),
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('Try again'),
-          ),
-        ),
+        error: (error, stackTrace) =>
+            RetryView(onRetry: () => ref.invalidate(trashViewModelProvider)),
         data: (entries) => entries.isEmpty
             ? const _EmptyTrashMessage()
             : ListView(
@@ -231,17 +227,10 @@ Future<void> _restore(
   );
   if (!confirmed || !context.mounted) return;
 
-  try {
+  await tryOrShow(context, () async {
     await ref.read(trashViewModelProvider.notifier).restore(date);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Diary entry restored.')));
-  } catch (_) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Could not restore that entry.')),
-    );
-  }
+    if (context.mounted) showMessage(context, 'Diary entry restored.');
+  }, 'Could not restore that entry.');
 }
 
 Future<void> _confirmPermanentDelete(
@@ -261,14 +250,11 @@ Future<void> _confirmPermanentDelete(
 
   final date = entry['date'] as String?;
   if (date == null) return;
-  try {
-    await ref.read(trashViewModelProvider.notifier).permanentlyDelete(date);
-  } catch (_) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Could not permanently delete that entry.')),
-    );
-  }
+  await tryOrShow(
+    context,
+    () => ref.read(trashViewModelProvider.notifier).permanentlyDelete(date),
+    'Could not permanently delete that entry.',
+  );
 }
 
 Future<void> _confirmEmptyTrash(BuildContext context, WidgetRef ref) async {
@@ -283,11 +269,9 @@ Future<void> _confirmEmptyTrash(BuildContext context, WidgetRef ref) async {
   );
   if (!confirmed || !context.mounted) return;
 
-  try {
-    await ref.read(trashViewModelProvider.notifier).emptyTrash();
-  } catch (_) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Could not empty Trash.')));
-  }
+  await tryOrShow(
+    context,
+    ref.read(trashViewModelProvider.notifier).emptyTrash,
+    'Could not empty Trash.',
+  );
 }

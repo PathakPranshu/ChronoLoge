@@ -22,6 +22,8 @@ class AuthenticationGate extends ConsumerWidget {
           ref.read(appLockSessionProvider.notifier).lock();
         }
         if (previous?.value != null && user == null) {
+          // Closes the pages that were open over the diary.
+          Navigator.of(context).popUntil((route) => route.isFirst);
           ref.invalidate(backgroundTrackingControllerProvider);
         }
       });

@@ -8,6 +8,7 @@ import '../database/database_constants.dart';
 import '../database/database_providers.dart';
 import '../database/diary_database.dart';
 import '../database/settings_database.dart';
+import 'diagnostic_log_service.dart';
 import 'photo_cache.dart';
 
 final placePhotoServiceProvider = Provider(
@@ -65,9 +66,22 @@ class PlacePhotoService {
     if (saved != null && details != null) {
       return PlacePhotoResult(photo: _fromDetails(saved, details));
     }
-    final result = await load(timelineItemId, placeName: placeName);
+    final PlacePhotoResult result;
+    try {
+      result = await load(timelineItemId, placeName: placeName);
+    } catch (error) {
+      await DiagnosticLogService.record(
+        'photos',
+        'Place photo failed',
+        error: error,
+      );
+      rethrow;
+    }
     final photo = result.photo;
-    if (photo == null) return result;
+    if (photo == null) {
+      await DiagnosticLogService.record('photos', 'No place photo for a card');
+      return result;
+    }
     final file = await PhotoCache.download(key, photo.image);
     if (file == null) return result;
     final credits = {
@@ -124,30 +138,21 @@ class PlacePhotoService {
     }
     if (auth.currentUser?.uid != userId) return const PlacePhotoResult();
 
-    final result = await FirebaseFunctions.instanceFor(region: 'asia-south1')
-        .httpsCallable(
-          'lookupReviewedVenue',
-          options: HttpsCallableOptions(timeout: const Duration(seconds: 14)),
-        )
-        .call<Map<String, dynamic>>({
-          'action': 'photo',
-          if (id != null)
-            'placeId': id
-          else ...{
-            'latitude': location.latitude,
-            'longitude': location.longitude,
-            if (precise) 'accuracyMetres': accuracy,
-            if (name.length >= 2) 'name': name,
-          },
-        });
+    final bySpot = {
+      'latitude': location.latitude,
+      'longitude': location.longitude,
+      if (precise) 'accuracyMetres': accuracy,
+      if (name.length >= 2) 'name': name,
+    };
+    var data = await _ask(id != null ? {'placeId': id} : bySpot);
+    // Some Google listings have no photos, so the name gets a try too.
+    if (id != null && data['photo'] == null && name.length >= 2) {
+      data = await _ask(bySpot);
+    }
     if (!await _isEnabled() || auth.currentUser?.uid != userId) {
       return const PlacePhotoResult();
     }
 
-    final data = result.data;
-    if (data['photoLookup'] != true) {
-      throw StateError('The server does not support place photo previews.');
-    }
     final matchedId = data['placeId'];
     if (matchedId is String && matchedId.isNotEmpty) {
       await _diary.savePlacePhotoId(location, matchedId);
@@ -182,6 +187,19 @@ class PlacePhotoService {
       }
     }
     return const PlacePhotoResult();
+  }
+
+  Future<Map<String, dynamic>> _ask(Map<String, Object?> place) async {
+    final result = await FirebaseFunctions.instanceFor(region: 'asia-south1')
+        .httpsCallable(
+          'lookupReviewedVenue',
+          options: HttpsCallableOptions(timeout: const Duration(seconds: 14)),
+        )
+        .call<Map<String, dynamic>>({'action': 'photo', ...place});
+    if (result.data['photoLookup'] != true) {
+      throw StateError('The server does not support place photo previews.');
+    }
+    return result.data;
   }
 
   Future<bool> _isEnabled() async =>

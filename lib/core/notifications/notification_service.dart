@@ -146,9 +146,10 @@ class NotificationService {
     await _plugin.cancel(_dailyReminderId);
   }
 
-  // Shows one deduplicated prompt for a newly recognized visit.
-  Future<void> showNewPlacePrompt({
+  // Asks for a photo of a stop; tapping it opens the stop's card.
+  Future<void> showPhotoPrompt({
     required int visitId,
+    required String? placeName,
     required String userId,
     required String dateKey,
     required int timelineItemId,
@@ -159,7 +160,7 @@ class NotificationService {
     await _plugin.show(
       notificationId,
       'Capture this moment',
-      'Add a photo from your visit?',
+      'Add a photo from ${placeName ?? 'your visit'}?',
       const NotificationDetails(
         android: AndroidNotificationDetails(
           'chronologe_memories',
@@ -233,6 +234,12 @@ class NotificationService {
       await android?.createNotificationChannel(_memoryChannel);
     }
 
+    await readLaunchNotification();
+  }
+
+  /// Reads the notification that opened the app, if one did.
+  Future<void> readLaunchNotification() async {
+    if (!_isSupported) return;
     final launchDetails = await _plugin.getNotificationAppLaunchDetails();
     if (launchDetails?.didNotificationLaunchApp ?? false) {
       _receivePayload(launchDetails?.notificationResponse?.payload);

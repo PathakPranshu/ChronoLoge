@@ -42,6 +42,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // Before anything is typed, the page shows moods and recent days.
     final browsing = _query.isEmpty;
     final results = browsing
         ? ref
@@ -88,16 +89,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                     spacing: 7,
                     runSpacing: 2,
                     children: [
-                      for (final mood in [
-                        'Great',
-                        'Happy',
-                        'Calm',
-                        'Tired',
-                        'Sad',
-                        'Stressed',
-                      ])
+                      for (final MapEntry(key: mood, value: emoji)
+                          in moodEmojis.entries)
                         ActionChip(
-                          label: Text('${moodEmoji(mood)}  $mood'),
+                          label: Text('$emoji  $mood'),
                           onPressed: () => _pick(mood),
                         ),
                     ],

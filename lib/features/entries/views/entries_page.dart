@@ -3,9 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/diary_database.dart';
 import '../../../core/themes/app_tokens.dart';
+import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/app_layout.dart';
 import '../../../core/widgets/diary_entry_tile.dart';
 import '../../../core/widgets/journal_cover.dart';
+import '../../../core/widgets/messages.dart';
 import '../viewmodels/entries_view_model.dart';
 import '../viewmodels/trash_view_model.dart';
 import 'diary_entry_page.dart';
@@ -53,7 +55,7 @@ class EntriesPage extends ConsumerWidget {
                 child: entries.when(
                   loading: () =>
                       const Center(child: CircularProgressIndicator()),
-                  error: (error, stackTrace) => _EntriesError(
+                  error: (error, stackTrace) => RetryView(
                     onRetry: () =>
                         ref.read(entriesViewModelProvider.notifier).refresh(),
                   ),
@@ -85,6 +87,7 @@ class _CalendarView extends ConsumerWidget {
     final month = entries.visibleMonth;
     final firstDay = DateTime(month.year, month.month);
     final dayCount = DateTime(month.year, month.month + 1, 0).day;
+    // Empty cells before the 1st, then whole weeks (rounded up to 7).
     final leadingEmptyDays = firstDay.weekday - 1;
     final cellCount = ((leadingEmptyDays + dayCount + 6) ~/ 7) * 7;
 
@@ -96,7 +99,7 @@ class _CalendarView extends ConsumerWidget {
         children: [
           JournalCover(
             caption: 'Diary calendar',
-            title: _monthLabel(month),
+            title: formatMonth(month),
             detail: _monthCount(
               entries.monthDays.where((day) => day['entry'] != null).length,
             ),
@@ -159,7 +162,10 @@ class _CalendarView extends ConsumerWidget {
               return _CalendarDay(
                 day: day,
                 hasEntry: entry != null,
-                isToday: _isToday(month.year, month.month, day),
+                isToday: DateUtils.isSameDay(
+                  DateTime(month.year, month.month, day),
+                  DateTime.now(),
+                ),
                 onTap: () => _openDiaryEntry(
                   context,
                   ref,
@@ -198,29 +204,6 @@ class _CalendarView extends ConsumerWidget {
 
   String _monthCount(int count) =>
       count == 1 ? '1 day with entries' : '$count days with entries';
-
-  String _monthLabel(DateTime month) {
-    const months = [
-      'January',
-      'February',
-      'March',
-      'April',
-      'May',
-      'June',
-      'July',
-      'August',
-      'September',
-      'October',
-      'November',
-      'December',
-    ];
-    return '${months[month.month - 1]} ${month.year}';
-  }
-
-  bool _isToday(int year, int month, int day) {
-    final today = DateTime.now();
-    return today.year == year && today.month == month && today.day == day;
-  }
 }
 
 class _CalendarDay extends StatelessWidget {
@@ -344,6 +327,7 @@ Future<void> _openTrash(BuildContext context, WidgetRef ref) async {
   await ref.read(entriesViewModelProvider.notifier).refresh();
 }
 
+// A day with something on it opens its timeline; an empty one the editor.
 Future<void> _openDiaryEntry(
   BuildContext context,
   WidgetRef ref,
@@ -358,22 +342,5 @@ Future<void> _openDiaryEntry(
   );
   if (saved == true) {
     await ref.read(entriesViewModelProvider.notifier).refresh();
-  }
-}
-
-class _EntriesError extends StatelessWidget {
-  const _EntriesError({required this.onRetry});
-
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: FilledButton.tonalIcon(
-        onPressed: onRetry,
-        icon: const Icon(Icons.refresh_rounded),
-        label: const Text('Try again'),
-      ),
-    );
   }
 }

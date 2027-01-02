@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/timeline_entry.dart';
 import '../models/timeline_item.dart';
+import '../services/neighbourhood.dart';
 import '../services/trip_transport.dart';
 import '../utils/display_helpers.dart';
 import 'day_route_map.dart';
@@ -11,6 +12,7 @@ import 'place_photo_button.dart';
 import 'voice_memo_player.dart';
 import '../themes/app_tokens.dart';
 
+/// The label and icon for each kind of timeline event.
 ({String label, IconData icon}) eventAppearance(
   TimelineItem item,
 ) => switch (item.eventType) {
@@ -38,7 +40,8 @@ IconData transportIcon(TripTransport? transport) => switch (transport) {
   TripTransport.moved || null => Icons.moving_rounded,
 };
 
-/// One rail and one card style for both today's diary and its saved version.
+/// One timeline event: a note, an arrival, a departure, a weather change...
+/// Used for both today's diary and its saved version.
 class JournalEventCard extends StatelessWidget {
   const JournalEventCard({
     required this.item,
@@ -72,12 +75,7 @@ class JournalEventCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final event = eventAppearance(item);
-    final place = item.neighbourhood;
     final emoji = moodEmoji(item.mood);
-    final muted = colors.onSurfaceVariant;
-    final accent = item.isPlaceEvent || item.isPersonal
-        ? colors.primary
-        : muted;
     final name = item.isNearby && item.locationLabel.isNotEmpty
         ? 'Near ${item.locationLabel}'
         : item.locationLabel;
@@ -89,7 +87,6 @@ class JournalEventCard extends StatelessWidget {
     // mood and media are its main content.
     final additions = item.hasUserAdditions;
     final showMood = emoji != null && !additions;
-    final editUpdate = onEditUpdate;
     final withAdditions = [
       ...merged.where((earlier) => earlier.hasUserAdditions),
       if (additions) item,
@@ -98,137 +95,66 @@ class JournalEventCard extends StatelessWidget {
     final times = [
       for (final entry in [...merged, item, ...updates]) entry.occurredAt,
     ]..sort();
-    final start = formatClockTime(times.first, use24Hour: use24Hour);
-    final end = formatClockTime(times.last, use24Hour: use24Hour);
-    return _TimelineRail(
+
+    return _EntryCard(
       icon: event.icon,
-      accent: accent,
+      accent: item.isPlaceEvent || item.isPersonal
+          ? colors.primary
+          : colors.onSurfaceVariant,
       isLast: isLast,
-      child: Card(
-        margin: const EdgeInsets.only(bottom: AppSpacing.md),
-        child: InkWell(
-          onTap: onEdit,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
-              AppSpacing.md,
-              AppSpacing.md,
-              AppSpacing.lg,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      time: _timeRange(times.first, times.last, use24Hour),
+      label: event.label,
+      deleteTooltip: 'Delete snippet',
+      onTap: onEdit,
+      onDelete: onDelete,
+      children: [
+        // Google Maps' photo of the place, at the top of the card.
+        if (item.showsPlacePhoto)
+          PlacePhoto(
+            timelineItemId: item.id,
+            placeName: item.neighbourhood?.name ?? item.locationLabel,
+          ),
+        _PlaceHeading(
+          place: item.neighbourhood,
+          name: name,
+          isNearby: item.isNearby,
+        ),
+        if (item.text.isNotEmpty && !repeatsHeading)
+          Text(
+            item.text,
+            style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+          ),
+        if (item.weatherLabel.isNotEmpty || item.transport != null || showMood)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.sm),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 5,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            start == end ? start : '$start – $end',
-                            style: theme.textTheme.labelLarge?.copyWith(
-                              color: accent,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          Text(
-                            event.label,
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: muted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (onDelete != null)
-                      IconButton(
-                        tooltip: 'Delete snippet',
-                        onPressed: onDelete,
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 18,
-                        icon: Icon(Icons.close_rounded, color: colors.primary),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.xs),
-                // Google Maps' photo of the place, at the top of the card.
-                if (item.showsPlacePhoto)
-                  PlacePhoto(
-                    timelineItemId: item.id,
-                    placeName: place?.name ?? item.locationLabel,
-                  ),
-                if (place != null)
-                  NeighbourhoodHeader(place: place, isNearby: item.isNearby)
-                else if (name.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: AppSpacing.xs),
-                    child: Text(
-                      name,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                if (item.text.isNotEmpty && !repeatsHeading)
+                if (item.weatherLabel.isNotEmpty)
+                  _Detail(Icons.cloud_outlined, item.weatherLabel),
+                if (item.transport case final transport?)
+                  _Detail(transportIcon(transport), transport.label),
+                if (showMood)
                   Text(
-                    item.text,
-                    style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+                    '$emoji ${item.mood}',
+                    style: theme.textTheme.labelMedium,
                   ),
-                if (item.weatherLabel.isNotEmpty ||
-                    item.transport != null ||
-                    showMood)
-                  Padding(
-                    padding: const EdgeInsets.only(top: AppSpacing.sm),
-                    child: Wrap(
-                      spacing: 12,
-                      runSpacing: 5,
-                      children: [
-                        if (item.weatherLabel.isNotEmpty)
-                          _Detail(Icons.cloud_outlined, item.weatherLabel),
-                        if (item.transport case final transport?)
-                          _Detail(transportIcon(transport), transport.label),
-                        if (showMood)
-                          Text(
-                            '$emoji ${item.mood}',
-                            style: theme.textTheme.labelMedium,
-                          ),
-                      ],
-                    ),
-                  ),
-                if (!additions) _MediaAttachments(item: item),
-                if (updates.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: AppSpacing.sm),
-                    child: Column(
-                      children: [
-                        for (final update in updates)
-                          _StayUpdateRow(
-                            item: update,
-                            use24Hour: use24Hour,
-                            onTap: editUpdate == null
-                                ? null
-                                : () => editUpdate(update),
-                          ),
-                      ],
-                    ),
-                  ),
-                if (withAdditions.isNotEmpty) ...[
-                  const _AdditionsDivider(),
-                  _AdditionsList(
-                    items: withAdditions,
-                    use24Hour: use24Hour,
-                    showTimes: withAdditions.length > 1 || updates.isNotEmpty,
-                    onEdit: (edited) => edited == item
-                        ? onEdit?.call()
-                        : editUpdate?.call(edited),
-                  ),
-                ],
               ],
             ),
           ),
+        if (!additions) _MediaAttachments(item: item),
+        if (updates.isNotEmpty) const SizedBox(height: AppSpacing.sm),
+        for (final update in updates)
+          _TimedRow.update(update, use24Hour: use24Hour, onEdit: onEditUpdate),
+        _UserAdditions(
+          items: withAdditions,
+          use24Hour: use24Hour,
+          showTimes: withAdditions.length > 1 || updates.isNotEmpty,
+          onEdit: (edited) =>
+              edited == item ? onEdit?.call() : onEditUpdate?.call(edited),
         ),
-      ),
+      ],
     );
   }
 }
@@ -253,101 +179,34 @@ class StayCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final muted = colors.onSurfaceVariant;
+    final colors = Theme.of(context).colorScheme;
     final items = stay.items;
-    final place = stay.neighbourhood;
-    final name = stay.placeName;
-    final start = formatClockTime(items.first.occurredAt, use24Hour: use24Hour);
-    final end = formatClockTime(items.last.occurredAt, use24Hour: use24Hour);
     final withAdditions = items.where((item) => item.hasUserAdditions).toList();
     final edit = onEditItem;
-    return _TimelineRail(
+    return _EntryCard(
       icon: Icons.place_outlined,
-      accent: withAdditions.isEmpty ? muted : colors.primary,
+      accent: withAdditions.isEmpty ? colors.onSurfaceVariant : colors.primary,
       isLast: isLast,
-      child: Card(
-        margin: const EdgeInsets.only(bottom: AppSpacing.md),
-        // Tapping the card adds to the latest update; each row edits its own.
-        child: InkWell(
-          onTap: edit == null ? null : () => edit(items.last),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
-              AppSpacing.md,
-              AppSpacing.md,
-              AppSpacing.md,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            start == end ? start : '$start – $end',
-                            style: theme.textTheme.labelLarge?.copyWith(
-                              color: muted,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          Text(
-                            '${items.length} updates',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: muted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (onDelete != null)
-                      IconButton(
-                        tooltip: 'Delete these updates',
-                        onPressed: onDelete,
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 18,
-                        icon: Icon(Icons.close_rounded, color: colors.primary),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.xs),
-                if (place != null)
-                  NeighbourhoodHeader(place: place)
-                else if (name.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: AppSpacing.xs),
-                    child: Text(
-                      name,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                for (final item in items)
-                  _StayUpdateRow(
-                    item: item,
-                    use24Hour: use24Hour,
-                    onTap: edit == null ? null : () => edit(item),
-                  ),
-                if (withAdditions.isNotEmpty) ...[
-                  const _AdditionsDivider(),
-                  _AdditionsList(
-                    items: withAdditions,
-                    use24Hour: use24Hour,
-                    showTimes: true,
-                    onEdit: edit,
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
+      time: _timeRange(
+        items.first.occurredAt,
+        items.last.occurredAt,
+        use24Hour,
       ),
+      label: '${items.length} updates',
+      deleteTooltip: 'Delete these updates',
+      // Tapping the card adds to the latest update; each row edits its own.
+      onTap: edit == null ? null : () => edit(items.last),
+      onDelete: onDelete,
+      children: [
+        _PlaceHeading(place: stay.neighbourhood, name: stay.placeName),
+        for (final item in items)
+          _TimedRow.update(item, use24Hour: use24Hour, onEdit: edit),
+        _UserAdditions(
+          items: withAdditions,
+          use24Hour: use24Hour,
+          onEdit: edit,
+        ),
+      ],
     );
   }
 }
@@ -358,6 +217,7 @@ class TripCard extends StatelessWidget {
   const TripCard({
     required this.trip,
     required this.use24Hour,
+    required this.useMiles,
     required this.isLast,
     this.onEditItem,
     this.onDelete,
@@ -367,6 +227,7 @@ class TripCard extends StatelessWidget {
 
   final TripEntry trip;
   final bool use24Hour;
+  final bool useMiles;
   final bool isLast;
   final ValueChanged<TimelineItem>? onEditItem;
   final VoidCallback? onDelete;
@@ -378,158 +239,289 @@ class TripCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final muted = colors.onSurfaceVariant;
     final items = trip.items;
     final points = trip.listed;
-    final transport = trip.to?.transport;
-    final km = trip.metres / 1000;
-    final start = formatClockTime(
-      (trip.from ?? items.first).occurredAt,
-      use24Hour: use24Hour,
-    );
-    final end = formatClockTime(
-      (trip.to ?? items.last).occurredAt,
-      use24Hour: use24Hour,
-    );
-    final withAdditions = items.where((item) => item.hasUserAdditions).toList();
-    final edit = onEditItem;
-    return _TimelineRail(
+    final transport = trip.transport;
+    return _EntryCard(
       icon: transportIcon(transport),
       accent: colors.primary,
       isLast: isLast,
-      child: Card(
-        margin: const EdgeInsets.only(bottom: AppSpacing.md),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onOpen,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
-              AppSpacing.md,
-              AppSpacing.md,
-              AppSpacing.md,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            '$start – $end',
-                            style: theme.textTheme.labelLarge?.copyWith(
-                              color: colors.primary,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          Text(
-                            'On the way',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: muted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (onDelete != null)
-                      IconButton(
-                        tooltip: 'Delete these updates',
-                        onPressed: onDelete,
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 18,
-                        icon: Icon(Icons.close_rounded, color: colors.primary),
-                      ),
-                  ],
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '${transport?.label ?? 'Travelled'}'
-                          '${km >= .1 ? ' · ${km.toStringAsFixed(km < 10 ? 1 : 0)} km' : ''}',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      if (onOpen != null)
-                        Icon(Icons.chevron_right_rounded, color: muted),
-                    ],
+      time: _timeRange(
+        (trip.from ?? items.first).occurredAt,
+        (trip.to ?? items.last).occurredAt,
+        use24Hour,
+      ),
+      label: 'On the way',
+      deleteTooltip: 'Delete these updates',
+      onTap: onOpen,
+      onDelete: onDelete,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  [
+                    transport?.label ?? 'Travelled',
+                    if (trip.metres >= 100)
+                      formatDistance(trip.metres, useMiles: useMiles),
+                  ].join(' · '),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                TripRouteMap(trip: trip),
-                // The places passed stay folded away until asked for.
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: EdgeInsets.zero,
-                  shape: const Border(),
-                  collapsedShape: const Border(),
-                  title: Text(
-                    '${points.length} ${points.length == 1 ? 'place' : 'places'} passed',
-                    style: theme.textTheme.labelLarge?.copyWith(color: muted),
-                  ),
-                  children: [
-                    for (final item in items)
-                      if (points.indexOf(item) case final index when index >= 0)
-                        _TripPointRow(
-                          item: item,
-                          number: index + 1,
-                          use24Hour: use24Hour,
-                          onTap: edit == null ? null : () => edit(item),
-                        )
-                      else if (!trip.points.contains(item))
-                        _StayUpdateRow(
-                          item: item,
-                          use24Hour: use24Hour,
-                          onTap: edit == null ? null : () => edit(item),
-                        ),
-                  ],
+              ),
+              if (onOpen != null)
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: colors.onSurfaceVariant,
                 ),
-                if (withAdditions.isNotEmpty) ...[
-                  const _AdditionsDivider(),
-                  _AdditionsList(
-                    items: withAdditions,
-                    use24Hour: use24Hour,
-                    showTimes: true,
-                    onEdit: edit,
-                  ),
-                ],
-              ],
-            ),
+            ],
           ),
         ),
-      ),
+        TripRouteMap(trip: trip),
+        // The places passed stay folded away until asked for.
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: EdgeInsets.zero,
+          shape: const Border(),
+          collapsedShape: const Border(),
+          title: Text(
+            '${points.length} ${points.length == 1 ? 'place' : 'places'} passed',
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          children: [
+            for (final item in items)
+              if (points.indexOf(item) case final index when index >= 0)
+                _TimedRow.tripPoint(
+                  item,
+                  number: index + 1,
+                  use24Hour: use24Hour,
+                  onEdit: onEditItem,
+                )
+              else if (!trip.points.contains(item))
+                _TimedRow.update(
+                  item,
+                  use24Hour: use24Hour,
+                  onEdit: onEditItem,
+                ),
+          ],
+        ),
+        _UserAdditions(
+          items: items.where((item) => item.hasUserAdditions).toList(),
+          use24Hour: use24Hour,
+          onEdit: onEditItem,
+        ),
+      ],
     );
   }
 }
 
-/// One place passed on a trip, numbered like its pin on the trip's map.
-class _TripPointRow extends StatelessWidget {
-  const _TripPointRow({
-    required this.item,
-    required this.number,
-    required this.use24Hour,
-    this.onTap,
+// 09:05, or 09:05 – 10:40 when something lasted.
+String _timeRange(DateTime from, DateTime to, bool use24Hour) {
+  final start = formatClockTime(from, use24Hour: use24Hour);
+  final end = formatClockTime(to, use24Hour: use24Hour);
+  return start == end ? start : '$start – $end';
+}
+
+/// What every timeline card shares: the dot and connecting line on the left,
+/// then a card with its time, label and delete button above the content.
+class _EntryCard extends StatelessWidget {
+  const _EntryCard({
+    required this.icon,
+    required this.accent,
+    required this.isLast,
+    required this.time,
+    required this.label,
+    required this.deleteTooltip,
+    required this.onTap,
+    required this.onDelete,
+    required this.children,
   });
 
-  final TimelineItem item;
-  final int number;
-  final bool use24Hour;
+  final IconData icon;
+  final Color accent;
+  final bool isLast;
+  final String time;
+  final String label;
+  final String deleteTooltip;
   final VoidCallback? onTap;
+  final VoidCallback? onDelete;
+  final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final place = item.neighbourhood?.name ?? item.locationLabel;
+    return Stack(
+      children: [
+        if (!isLast)
+          Positioned(
+            left: 15,
+            top: 29,
+            bottom: 0,
+            child: VerticalDivider(
+              width: 1,
+              thickness: 1,
+              color: colors.outlineVariant,
+            ),
+          ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: Color.alphaBlend(
+                  accent.withValues(alpha: .10),
+                  colors.surface,
+                ),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 17, color: accent),
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Card(
+                margin: const EdgeInsets.only(bottom: AppSpacing.md),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onTap,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      AppSpacing.md,
+                      AppSpacing.md,
+                      AppSpacing.md,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildHeader(theme),
+                        const SizedBox(height: AppSpacing.xs),
+                        ...children,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHeader(ThemeData theme) => Row(
+    children: [
+      Expanded(
+        child: Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              time,
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: accent,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+      if (onDelete != null)
+        IconButton(
+          tooltip: deleteTooltip,
+          onPressed: onDelete,
+          visualDensity: VisualDensity.compact,
+          iconSize: 18,
+          icon: Icon(Icons.close_rounded, color: theme.colorScheme.primary),
+        ),
+    ],
+  );
+}
+
+/// The place's own header when its neighbourhood is known, else its name.
+class _PlaceHeading extends StatelessWidget {
+  const _PlaceHeading({
+    required this.place,
+    required this.name,
+    this.isNearby = false,
+  });
+
+  final Neighbourhood? place;
+  final String name;
+  final bool isNearby;
+
+  @override
+  Widget build(BuildContext context) {
+    if (place case final place?) {
+      return NeighbourhoodHeader(place: place, isNearby: isNearby);
+    }
+    if (name.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      child: Text(
+        name,
+        style: Theme.of(context).textTheme.titleMedium
+            ?.copyWith(fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+}
+
+/// One line inside a card: the time, an icon or number, and what happened.
+class _TimedRow extends StatelessWidget {
+  /// A weather change or check-in during a stay or trip.
+  const _TimedRow.update(this.item, {required this.use24Hour, this.onEdit})
+    : number = null;
+
+  /// A place passed on a trip, numbered like its pin on the trip's map.
+  const _TimedRow.tripPoint(
+    this.item, {
+    required int this.number,
+    required this.use24Hour,
+    this.onEdit,
+  });
+
+  final TimelineItem item;
+  final int? number;
+  final bool use24Hour;
+  final ValueChanged<TimelineItem>? onEdit;
+
+  String get _text {
+    if (number != null) {
+      final place = item.neighbourhood?.name ?? item.locationLabel;
+      if (place.isEmpty) return 'Passed by';
+      return item.isNearby ? 'Near $place' : place;
+    }
+    final weather = item.weatherLabel.isNotEmpty
+        ? item.weatherLabel
+        : item.text;
+    return item.eventType == 'weather'
+        ? weather
+        : '${eventAppearance(item).label} · $weather';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final muted = colors.onSurfaceVariant;
+    final edit = onEdit;
     return InkWell(
-      onTap: onTap,
+      onTap: edit == null ? null : () => edit(item),
       borderRadius: BorderRadius.circular(8),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
@@ -540,33 +532,27 @@ class _TripPointRow extends StatelessWidget {
               child: Text(
                 formatClockTime(item.occurredAt, use24Hour: use24Hour),
                 style: theme.textTheme.labelMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
+                  color: muted,
                   fontWeight: FontWeight.w700,
                 ),
               ),
             ),
-            CircleAvatar(
-              radius: 9,
-              backgroundColor: colors.primary,
-              child: Text(
-                '$number',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: colors.onPrimary,
-                  fontWeight: FontWeight.w800,
+            if (number == null)
+              Icon(eventAppearance(item).icon, size: 15, color: muted)
+            else
+              CircleAvatar(
+                radius: 9,
+                backgroundColor: colors.primary,
+                child: Text(
+                  '$number',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colors.onPrimary,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
-            ),
             const SizedBox(width: AppSpacing.sm),
-            Expanded(
-              child: Text(
-                place.isEmpty
-                    ? 'Passed by'
-                    : item.isNearby
-                    ? 'Near $place'
-                    : place,
-                style: theme.textTheme.bodyMedium,
-              ),
-            ),
+            Expanded(child: Text(_text, style: theme.textTheme.bodyMedium)),
           ],
         ),
       ),
@@ -574,13 +560,14 @@ class _TripPointRow extends StatelessWidget {
   }
 }
 
-/// What the user added to one or more items, each tappable to edit it.
-class _AdditionsList extends StatelessWidget {
-  const _AdditionsList({
+/// What the user added to automatic items (note, mood, photos, voice memos),
+/// below a divider. Each one can be tapped to edit it.
+class _UserAdditions extends StatelessWidget {
+  const _UserAdditions({
     required this.items,
     required this.use24Hour,
-    required this.showTimes,
-    this.onEdit,
+    required this.onEdit,
+    this.showTimes = true,
   });
 
   final List<TimelineItem> items;
@@ -590,70 +577,44 @@ class _AdditionsList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    if (items.isEmpty) return const SizedBox.shrink();
     final edit = onEdit;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        const Padding(
+          padding: EdgeInsets.only(top: AppSpacing.md, bottom: AppSpacing.sm),
+          child: Divider(height: 1, thickness: 1),
+        ),
         for (final (index, item) in items.indexed)
           InkWell(
             onTap: edit == null ? null : () => edit(item),
             borderRadius: BorderRadius.circular(8),
             child: Padding(
               padding: EdgeInsets.only(top: index == 0 ? 0 : AppSpacing.md),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (showTimes) ...[
-                    Text(
-                      formatClockTime(item.occurredAt, use24Hour: use24Hour),
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.colorScheme.primary,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.xxs),
-                  ],
-                  _UserAdditions(item: item),
-                ],
-              ),
+              child: _buildAddition(Theme.of(context), item),
             ),
           ),
       ],
     );
   }
-}
 
-/// Separates the automatic record from what the user added to it.
-class _AdditionsDivider extends StatelessWidget {
-  const _AdditionsDivider();
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: AppSpacing.md, bottom: AppSpacing.sm),
-      child: Divider(
-        height: 1,
-        thickness: 1,
-        color: Theme.of(context).colorScheme.outlineVariant,
-      ),
-    );
-  }
-}
-
-/// The user's own note, mood, photos and voice memos on an automatic item.
-class _UserAdditions extends StatelessWidget {
-  const _UserAdditions({required this.item});
-
-  final TimelineItem item;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+  Widget _buildAddition(ThemeData theme, TimelineItem item) {
     final emoji = moodEmoji(item.mood);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (showTimes)
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.xxs),
+            child: Text(
+              formatClockTime(item.occurredAt, use24Hour: use24Hour),
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.primary,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
         if (item.userNote.isNotEmpty)
           Text(
             item.userNote,
@@ -713,110 +674,6 @@ class _MediaAttachments extends StatelessWidget {
             padding: const EdgeInsets.only(top: AppSpacing.sm),
             child: VoiceMemoPlayer(audioLocation: path, memoNumber: index + 1),
           ),
-      ],
-    );
-  }
-}
-
-class _StayUpdateRow extends StatelessWidget {
-  const _StayUpdateRow({
-    required this.item,
-    required this.use24Hour,
-    this.onTap,
-  });
-
-  final TimelineItem item;
-  final bool use24Hour;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = theme.colorScheme.onSurfaceVariant;
-    final event = eventAppearance(item);
-    final weather = item.weatherLabel.isNotEmpty
-        ? item.weatherLabel
-        : item.text;
-    final text = item.eventType == 'weather'
-        ? weather
-        : '${event.label} · $weather';
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 64,
-              child: Text(
-                formatClockTime(item.occurredAt, use24Hour: use24Hour),
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: muted,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            Icon(event.icon, size: 15, color: muted),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The dot and connecting line to the left of every timeline card.
-class _TimelineRail extends StatelessWidget {
-  const _TimelineRail({
-    required this.icon,
-    required this.accent,
-    required this.isLast,
-    required this.child,
-  });
-
-  final IconData icon;
-  final Color accent;
-  final bool isLast;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Stack(
-      children: [
-        if (!isLast)
-          Positioned(
-            left: 15,
-            top: 29,
-            bottom: 0,
-            child: VerticalDivider(
-              width: 1,
-              thickness: 1,
-              color: colors.outlineVariant,
-            ),
-          ),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: Color.alphaBlend(
-                  accent.withValues(alpha: .10),
-                  colors.surface,
-                ),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, size: 17, color: accent),
-            ),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(child: child),
-          ],
-        ),
       ],
     );
   }

@@ -5,9 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/database_providers.dart';
 import '../../../core/notifications/notification_service.dart';
-import '../../../core/services/automatic_diary_summary_service.dart';
+import '../../../core/widgets/messages.dart';
 import '../../entries/viewmodels/diary_entry_view_model.dart';
 import '../../entries/viewmodels/entries_view_model.dart';
+import '../../entries/viewmodels/pending_summary.dart';
 import '../../entries/viewmodels/trash_view_model.dart';
 import '../../entries/views/entries_page.dart';
 import '../../entries/views/diary_view_page.dart';
@@ -17,6 +18,7 @@ import '../../search/views/search_page.dart';
 import '../../settings/viewmodels/settings_view_model.dart';
 import '../../settings/views/settings_page.dart';
 import '../../today/viewmodels/today_view_model.dart';
+import '../../today/views/snippet_dialog.dart';
 import '../../today/views/today_page.dart';
 import '../../tracking/viewmodels/background_tracking_controller.dart';
 
@@ -36,7 +38,6 @@ class _AppShellState extends ConsumerState<AppShell> {
   late final StreamSubscription<String> _notificationSubscription;
   late final NotificationService _notifications;
   bool _openingNotification = false;
-  bool _generatingSummary = false;
 
   static const _pages = [
     TodayPage(),
@@ -55,7 +56,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_openPendingNotifications());
-      unawaited(_generatePendingSummary());
+      unawaited(ref.read(pendingSummaryProvider)());
     });
   }
 
@@ -120,33 +121,13 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   // Catches up integrations that may have been paused by the operating system.
   void _handleResume() {
+    ref.read(todayViewModelProvider.notifier).refreshIfNewDay();
     ref.invalidate(trashMaintenanceProvider);
     _syncHealth();
-    unawaited(_generatePendingSummary());
+    unawaited(ref.read(pendingSummaryProvider)());
     unawaited(
       ref.read(backgroundTrackingControllerProvider.notifier).checkWeatherNow(),
     );
-  }
-
-  // Catches up on a completed day the OS couldn't process overnight.
-  Future<void> _generatePendingSummary() async {
-    if (!mounted || _generatingSummary) return;
-    _generatingSummary = true;
-    try {
-      final settings = await ref.read(settingsViewModelProvider.future);
-      if (!mounted || !settings.automaticSummariesEnabled) return;
-      final date = await ref
-          .read(automaticDiarySummaryServiceProvider)
-          .generatePendingDay();
-      if (mounted && date != null) {
-        ref.invalidate(diaryEntryViewModelProvider(date));
-        ref.invalidate(entriesViewModelProvider);
-      }
-    } catch (_) {
-      // A later resume or background check can try again.
-    } finally {
-      _generatingSummary = false;
-    }
   }
 
   // Refreshes health data when Today is opened or the app returns to view.
@@ -188,18 +169,12 @@ class _AppShellState extends ConsumerState<AppShell> {
           .findSnippet(target.dateKey, target.itemId);
       if (!mounted) return;
       if (item == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('This timeline entry is unavailable.')),
-        );
+        showMessage(context, 'This timeline entry is unavailable.');
         return;
       }
-      await showTimelineItemEditor(context, ref, item);
+      await showTimelineItemEditor(context, item);
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open this timeline entry.')),
-        );
-      }
+      if (mounted) showMessage(context, 'Could not open this timeline entry.');
     }
   }
 
@@ -208,9 +183,7 @@ class _AppShellState extends ConsumerState<AppShell> {
       final entry = await ref.read(diaryDatabaseProvider).readEntry(dateKey);
       if (!mounted) return;
       if (entry == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('This diary entry is unavailable.')),
-        );
+        showMessage(context, 'This diary entry is unavailable.');
         return;
       }
       ref.invalidate(diaryEntryViewModelProvider(dateKey));
@@ -221,11 +194,7 @@ class _AppShellState extends ConsumerState<AppShell> {
         ),
       );
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open this diary entry.')),
-        );
-      }
+      if (mounted) showMessage(context, 'Could not open this diary entry.');
     }
   }
 }

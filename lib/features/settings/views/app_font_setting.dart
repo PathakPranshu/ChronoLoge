@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/services/device_fonts.dart';
 import '../../../core/themes/theme.dart';
+import '../../../core/widgets/messages.dart';
 import '../viewmodels/settings_view_model.dart';
 
 String _label(String family) =>
@@ -28,47 +29,29 @@ class AppFontSetting extends ConsumerWidget {
               onPressed: () => _save(context, ref, ''),
             )
           : const Icon(Icons.chevron_right_rounded),
-      onTap: () async {
-        try {
-          final choice = applePicker
-              ? await pickAppleFont()
-              : await showModalBottomSheet<String>(
-                  context: context,
-                  useSafeArea: true,
-                  isScrollControlled: true,
-                  showDragHandle: true,
-                  builder: (_) => _FontPicker(selected: current),
-                );
-          if (choice == null || choice == selected || !context.mounted) return;
-          await _save(context, ref, choice);
-        } catch (_) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                  'Could not open the font picker. Please try again.',
-                ),
-              ),
-            );
-          }
-        }
-      },
+      onTap: () => tryOrShow(context, () async {
+        final choice = applePicker
+            ? await pickAppleFont()
+            : await showModalBottomSheet<String>(
+                context: context,
+                useSafeArea: true,
+                isScrollControlled: true,
+                showDragHandle: true,
+                builder: (_) => _FontPicker(selected: current),
+              );
+        if (choice == null || choice == selected || !context.mounted) return;
+        await _save(context, ref, choice);
+      }, 'Could not open the font picker. Please try again.'),
     );
   }
 
-  Future<void> _save(BuildContext context, WidgetRef ref, String family) async {
-    try {
-      await ref.read(settingsViewModelProvider.notifier).setFontFamily(family);
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not save the font. Please try again.'),
-          ),
-        );
-      }
-    }
-  }
+  Future<void> _save(BuildContext context, WidgetRef ref, String family) =>
+      tryOrShow(
+        context,
+        () =>
+            ref.read(settingsViewModelProvider.notifier).setFontFamily(family),
+        'Could not save the font. Please try again.',
+      );
 }
 
 class _FontPicker extends ConsumerStatefulWidget {

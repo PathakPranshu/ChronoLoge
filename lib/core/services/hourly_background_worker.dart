@@ -49,6 +49,7 @@ void backgroundTaskDispatcher() {
     if (await isRunning(DatabaseOwner.app)) {
       releaseDatabase(DatabaseOwner.worker);
       await DiagnosticLogService.record('worker', 'Skipped: the app is open');
+      await reportWorkerSkipped();
       return true;
     }
     final appDatabase = AppDatabase(

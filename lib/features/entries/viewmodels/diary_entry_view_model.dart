@@ -76,6 +76,8 @@ class DiaryEntryViewModel extends AsyncNotifier<DiaryEntryState> {
 
   final String dateKey;
   final ImagePicker _imagePicker = ImagePicker();
+
+  // Files added since the last save. Leaving without saving deletes them.
   final List<String> _pendingImages = [];
   final List<String> _pendingVoiceMemos = [];
 
@@ -85,17 +87,11 @@ class DiaryEntryViewModel extends AsyncNotifier<DiaryEntryState> {
   @override
   Future<DiaryEntryState> build() async {
     ref.onDispose(() => unawaited(_discardPendingMedia()));
-    final entry = await ref
-        .watch(diaryDatabaseProvider)
-        .getEntry(dateKey, readOnly: true);
+    final entry = await ref.watch(diaryDatabaseProvider).readEntry(dateKey);
     final date = DateTime.parse(dateKey);
-    final imageLocations = (entry?['images_loc'] as List<Object?>? ?? const [])
-        .whereType<String>()
-        .toList(growable: false);
+    final imageLocations = entry?['images_loc'] as List<String>? ?? const [];
     final voiceMemoLocations =
-        (entry?['voice_memos_loc'] as List<Object?>? ?? const [])
-            .whereType<String>()
-            .toList(growable: false);
+        entry?['voice_memos_loc'] as List<String>? ?? const [];
     await _mediaEncryption.encryptFiles([
       ...imageLocations,
       ...voiceMemoLocations,
@@ -117,6 +113,7 @@ class DiaryEntryViewModel extends AsyncNotifier<DiaryEntryState> {
     state = AsyncData(state.requireValue.copyWith(mood: mood));
   }
 
+  // Returns a draft for the editor; nothing is saved until the user does.
   Future<DiarySummaryDraft?> generateSummary() async {
     try {
       return await ref
@@ -186,6 +183,7 @@ class DiaryEntryViewModel extends AsyncNotifier<DiaryEntryState> {
   }) async {
     final current = state.requireValue;
     if (current.isSaving || current.isAddingMedia) return;
+    // Closing the page mid-save must not throw this view model away.
     final keepAlive = ref.keepAlive();
     state = AsyncData(current.copyWith(isSaving: true));
     final database = ref.read(diaryDatabaseProvider);

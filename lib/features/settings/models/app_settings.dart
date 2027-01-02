@@ -26,7 +26,7 @@ class AppSettings {
     this.dailyReminderEnabled = true,
     this.dailyReminderHour = 20,
     this.dailyReminderMinute = 0,
-    this.newPlacePromptsEnabled = false,
+    this.photoPromptsEnabled = true,
     this.demoModeEnabled = false,
   });
 
@@ -53,7 +53,7 @@ class AppSettings {
   final bool dailyReminderEnabled;
   final int dailyReminderHour;
   final int dailyReminderMinute;
-  final bool newPlacePromptsEnabled;
+  final bool photoPromptsEnabled;
 
   /// Counts a stop after 1 minute standing still instead of 5 minutes, for demos.
   final bool demoModeEnabled;
@@ -78,7 +78,7 @@ class AppSettings {
     bool? dailyReminderEnabled,
     int? dailyReminderHour,
     int? dailyReminderMinute,
-    bool? newPlacePromptsEnabled,
+    bool? photoPromptsEnabled,
     bool? demoModeEnabled,
   }) {
     return AppSettings(
@@ -106,8 +106,7 @@ class AppSettings {
       dailyReminderEnabled: dailyReminderEnabled ?? this.dailyReminderEnabled,
       dailyReminderHour: dailyReminderHour ?? this.dailyReminderHour,
       dailyReminderMinute: dailyReminderMinute ?? this.dailyReminderMinute,
-      newPlacePromptsEnabled:
-          newPlacePromptsEnabled ?? this.newPlacePromptsEnabled,
+      photoPromptsEnabled: photoPromptsEnabled ?? this.photoPromptsEnabled,
       demoModeEnabled: demoModeEnabled ?? this.demoModeEnabled,
     );
   }

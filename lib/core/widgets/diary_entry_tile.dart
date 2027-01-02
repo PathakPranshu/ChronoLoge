@@ -5,6 +5,8 @@ import '../utils/display_helpers.dart';
 import 'encrypted_media_image.dart';
 import '../themes/app_tokens.dart';
 
+/// One diary day in a list: its photo or date, title and first lines. Used by
+/// Entries and Search.
 class DiaryEntryTile extends StatelessWidget {
   const DiaryEntryTile({required this.entry, this.onTap, super.key});
 

@@ -1,12 +1,15 @@
 import 'dart:async';
 
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/backup/cloud_backup_service.dart';
 import '../../../core/database/database_providers.dart';
 import '../../../core/services/media_encryption_provider.dart';
 import '../../entries/viewmodels/diary_entry_view_model.dart';
+import '../../entries/viewmodels/diary_view_model.dart';
 import '../../entries/viewmodels/entries_view_model.dart';
+import '../../search/viewmodels/search_view_model.dart';
 import '../../today/viewmodels/today_view_model.dart';
 import '../../tracking/viewmodels/background_tracking_controller.dart';
 import 'settings_view_model.dart';
@@ -88,72 +91,51 @@ class CloudBackupViewModel extends AsyncNotifier<CloudBackupState> {
   }
 
   // Creates one latest cloud backup and discards the older cloud copy.
-  Future<bool> backUp() async {
-    final current = state.value ?? const CloudBackupState();
-    state = AsyncData(
-      current.copyWith(
-        status: CloudBackupStatus.uploading,
-        progress: 0,
-        clearMessage: true,
-      ),
-    );
-    await ref.read(backgroundLocationServiceProvider).stop();
-    try {
-      final backup = await _service.backUp(onProgress: _setProgress);
-      state = AsyncData(
-        CloudBackupState(
-          status: CloudBackupStatus.success,
-          progress: 1,
-          lastBackup: backup.createdAt,
-          mediaCount: backup.mediaCount,
-          message: 'Cloud backup completed.',
-        ),
-      );
-      return true;
-    } catch (error) {
-      state = AsyncData(
-        current.copyWith(
-          status: CloudBackupStatus.error,
-          progress: 0,
-          message: _friendlyError(error),
-        ),
-      );
-      return false;
-    } finally {
-      ref.invalidate(backgroundTrackingControllerProvider);
-    }
-  }
+  Future<bool> backUp() => _transfer(
+    CloudBackupStatus.uploading,
+    () => _service.backUp(onProgress: _setProgress),
+    doneMessage: 'Cloud backup completed.',
+  );
 
   // Restores the latest backup after the user confirms replacement.
-  Future<bool> restore() async {
-    final current = state.value ?? const CloudBackupState();
+  Future<bool> restore() => _transfer(CloudBackupStatus.restoring, () async {
+    final backup = await _service.restore(onProgress: _setProgress);
+    // Everything on screen came from the old database.
+    ref.invalidate(settingsViewModelProvider);
+    ref.invalidate(todayViewModelProvider);
+    ref.invalidate(entriesViewModelProvider);
+    ref.invalidate(diaryEntryViewModelProvider);
+    ref.invalidate(diaryViewModelProvider);
+    ref.invalidate(searchViewModelProvider);
+    return backup;
+  }, doneMessage: 'Cloud backup restored.');
+
+  // Tracking is paused meanwhile, so the database doesn't change halfway.
+  Future<bool> _transfer(
+    CloudBackupStatus status,
+    Future<CloudBackupInfo> Function() work, {
+    required String doneMessage,
+  }) async {
+    final before = state.value ?? const CloudBackupState();
     state = AsyncData(
-      current.copyWith(
-        status: CloudBackupStatus.restoring,
-        progress: 0,
-        clearMessage: true,
-      ),
+      before.copyWith(status: status, progress: 0, clearMessage: true),
     );
     await ref.read(backgroundLocationServiceProvider).stop();
     try {
-      final backup = await _service.restore(onProgress: _setProgress);
-      ref.invalidate(settingsViewModelProvider);
-      ref.invalidate(todayViewModelProvider);
-      ref.invalidate(entriesViewModelProvider);
-      ref.invalidate(diaryEntryViewModelProvider);
+      final backup = await work();
       state = AsyncData(
         CloudBackupState(
           status: CloudBackupStatus.success,
           progress: 1,
           lastBackup: backup.createdAt,
           mediaCount: backup.mediaCount,
-          message: 'Cloud backup restored.',
+          message: doneMessage,
         ),
       );
       return true;
     } catch (error) {
       state = AsyncData(
-        current.copyWith(
+        before.copyWith(
           status: CloudBackupStatus.error,
           progress: 0,
           message: _friendlyError(error),
@@ -173,14 +155,16 @@ class CloudBackupViewModel extends AsyncNotifier<CloudBackupState> {
     );
   }
 
-  String _friendlyError(Object error) {
-    if (error is TimeoutException) {
-      return 'Could not reach cloud backups. Check your connection.';
-    }
-    final text = error.toString();
-    return text
-        .replaceFirst('StateError: ', '')
-        .replaceFirst('Invalid argument(s): ', '')
-        .replaceFirst('Exception: ', '');
-  }
+  // The backup service throws StateErrors written for the user; anything else
+  // (Firebase, files) is too technical to show.
+  String _friendlyError(Object error) => switch (error) {
+    StateError() => error.message,
+    TimeoutException() || FirebaseException(code: 'retry-limit-exceeded') =>
+      'Could not reach cloud backups. Check your connection.',
+    FirebaseException(code: 'unauthenticated' || 'unauthorized') =>
+      'Sign in again to use cloud backups.',
+    FirebaseException(code: 'quota-exceeded') =>
+      'Cloud backup storage is full.',
+    _ => 'Cloud backup failed. Please try again.',
+  };
 }

@@ -6,7 +6,7 @@ abstract final class DatabaseConstants {
 abstract final class DiarySettingsKeys {
   static const automaticTracking = 'automatic_tracking_enabled';
   static const mode = 'diary_mode';
-  static const reviewedVenuePrompts = 'reviewed_venue_prompts_enabled';
+  static const photoPrompts = 'reviewed_venue_prompts_enabled';
   static const landmarkRecognition = 'landmark_recognition_enabled';
   static const tripMotionStart = 'trip_motion_start';
   static const cyclingDetection = 'cycling_detection_enabled';

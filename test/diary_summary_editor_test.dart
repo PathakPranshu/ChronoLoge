@@ -63,6 +63,62 @@ void main() {
       isFalse,
     );
   });
+
+  testWidgets('asks before going back loses changes', (tester) async {
+    await _openEditor(tester);
+    await tester.enterText(find.byType(TextField).first, 'A better title');
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Discard changes?'), findsOneWidget);
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('A better title'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Entries'), findsOneWidget);
+  });
+
+  testWidgets('goes back at once when nothing changed', (tester) async {
+    await _openEditor(tester);
+    await tester.tap(find.byType(TextField).first);
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Discard changes?'), findsNothing);
+    expect(find.text('Entries'), findsOneWidget);
+  });
+}
+
+Future<void> _openEditor(WidgetTester tester) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        diaryEntryViewModelProvider('2026-11-29')
+            .overrideWith(_TestDiaryEntryViewModel.new),
+      ],
+      child: MaterialApp(
+        localizationsDelegates:
+            q.FlutterQuillLocalizations.localizationsDelegates,
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => DiaryEntryPage(date: DateTime(2026, 11, 29)),
+              ),
+            ),
+            child: const Text('Entries'),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.text('Entries'));
+  await tester.pumpAndSettle();
 }
 
 class _TestDiaryEntryViewModel extends DiaryEntryViewModel {

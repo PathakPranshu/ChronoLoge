@@ -7,6 +7,27 @@ import 'package:flutter_quill/flutter_quill.dart' as q;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('news sources in a generated summary become links', () {
+    const news =
+        'Sources: [bbc.com](https://bbc.com/a?b=1), [x.org](https://x.org)';
+    final editor = JournalController()
+      ..load('I [really] walked.\n\n$news', null);
+    addTearDown(editor.dispose);
+    expect(editor.text, 'I [really] walked.\n\nSources: bbc.com, x.org');
+    expect(
+      editor.linkAt(editor.text.indexOf('bbc') + 2),
+      'https://bbc.com/a?b=1',
+    );
+    expect(editor.linkAt(3), isNull);
+    expect(editor.linkAt(editor.text.length), isNull);
+    // Saving and opening the entry again keeps them.
+    final reopened = JournalController()..load(editor.text, editor.json);
+    addTearDown(reopened.dispose);
+    expect(
+      reopened.linkAt(reopened.text.indexOf('x.org') + 2),
+      'https://x.org',
+    );
+  });
   test(
     'a formatted legacy entry and inline photo reopen after a path change',
     () {

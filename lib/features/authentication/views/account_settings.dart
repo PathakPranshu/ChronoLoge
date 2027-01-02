@@ -6,6 +6,7 @@ import '../../../core/database/database_providers.dart';
 import '../../../core/themes/app_tokens.dart';
 import '../../../core/widgets/app_layout.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
+import '../../../core/widgets/messages.dart';
 import '../../settings/viewmodels/cloud_backup_view_model.dart';
 import '../viewmodels/authentication_view_model.dart';
 
@@ -85,10 +86,7 @@ class _AccountSettingsState extends ConsumerState<AccountSettings> {
     });
     if (!done) return;
     onDone?.call();
-    if (doneMessage != null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(doneMessage)));
-    }
+    if (doneMessage != null) showMessage(context, doneMessage);
   }
 
   Future<void> _confirmSignOut() async {

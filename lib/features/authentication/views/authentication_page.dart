@@ -7,6 +7,7 @@ import '../viewmodels/authentication_view_model.dart';
 import 'account_settings.dart';
 import 'forgot_password_page.dart';
 import '../../../core/themes/app_tokens.dart';
+import '../../../core/widgets/messages.dart';
 
 /// Collects the user's sign-in or registration details.
 class AuthenticationPage extends ConsumerStatefulWidget {
@@ -375,14 +376,11 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
           );
 
     if (!mounted || !success) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          mode == AuthMode.signIn
-              ? 'Signed in successfully.'
-              : 'Account created successfully.',
-        ),
-      ),
+    showMessage(
+      context,
+      mode == AuthMode.signIn
+          ? 'Signed in successfully.'
+          : 'Account created successfully.',
     );
   }
 
@@ -390,8 +388,6 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
     final success = await ref
         .read(authenticationViewModelProvider.notifier)
         .signInWithGoogle();
-    if (!mounted || !success) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Signed in with Google.')));
+    if (mounted && success) showMessage(context, 'Signed in with Google.');
   }
 }

@@ -2,13 +2,17 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../database/database_constants.dart';
 import '../database/diary_database.dart';
 import '../database/settings_database.dart';
 import '../database/tracking_database.dart';
+import '../models/timeline_item.dart';
+import '../models/trip_report.dart';
 import '../notifications/notification_service.dart';
 import '../utils/display_helpers.dart';
 import 'android_background_health_service.dart';
@@ -16,8 +20,8 @@ import 'diagnostic_log_service.dart';
 import 'location_accuracy.dart';
 import 'neighbourhood.dart';
 import 'open_meteo_weather_service.dart';
+import 'photo_prompt.dart';
 import 'place_namer.dart';
-import 'reviewed_venue_service.dart';
 import 'trip_motion_service.dart';
 import 'trip_transport.dart';
 
@@ -51,6 +55,15 @@ extension BackgroundTrackingStatusLabel on BackgroundTrackingStatus {
     BackgroundTrackingStatus.activeInAppOnly,
     BackgroundTrackingStatus.backgroundPermissionNeeded,
   }.contains(this);
+
+  /// The user has to change something in system settings first.
+  bool get needsUser =>
+      wantsAlwaysPermission ||
+      const {
+        BackgroundTrackingStatus.locationServicesDisabled,
+        BackgroundTrackingStatus.permissionDenied,
+        BackgroundTrackingStatus.permissionDeniedForever,
+      }.contains(this);
 
   String get label => switch (this) {
     BackgroundTrackingStatus.disabled => 'Automatic tracking is off',
@@ -128,6 +141,7 @@ class BackgroundLocationService {
   Position? _last;
   _Stay? _stay;
   int? _refinedVisitId;
+  Timer? _promptTimer;
   DateTime? _weatherFailedAt;
   DateTime? _cleanedAt;
 
@@ -157,6 +171,10 @@ class BackgroundLocationService {
 
   Future<BackgroundTrackingStatus> _start(bool requestPermission) async {
     if (_positions != null) {
+      // Switched off while running; _watchLocationSwitch resumes it.
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        return _emit(BackgroundTrackingStatus.locationServicesDisabled);
+      }
       // Picks up a permission change made in system settings.
       final permission = await Geolocator.checkPermission();
       if (_mode != _Mode.inAppOnly) {
@@ -172,6 +190,7 @@ class BackgroundLocationService {
       return _emit(BackgroundTrackingStatus.unsupported);
     }
     _emit(BackgroundTrackingStatus.starting);
+    _watchLocationSwitch();
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
         return _emit(BackgroundTrackingStatus.locationServicesDisabled);
@@ -208,21 +227,14 @@ class BackgroundLocationService {
         _mode = _Mode.inAppOnly;
         _listen(emulatorGps);
       }
-      _serviceStatus = Geolocator.getServiceStatusStream().listen((status) {
-        if (status == ServiceStatus.disabled) {
-          _emit(BackgroundTrackingStatus.locationServicesDisabled);
-          return;
-        }
-        // Android can drop the location stream while location is off, so
-        // start it again when location comes back on.
-        unawaited(_positions?.cancel());
-        _listen(emulatorGps);
-        _log('Location back on; stream restarted');
-        _emit(_activeStatus);
-      });
       await syncTripMotion();
       await syncDemoMode();
       unawaited(checkWeatherNow());
+      // Still at a stop from before the restart: the first locations get a
+      // minute to say if the user has left since.
+      if (_visit != null) {
+        _askForPhotoAt(DateTime.now().add(const Duration(minutes: 1)));
+      }
       _log('Tracker started; mode=${_mode.name}');
       return _emit(_activeStatus);
     } catch (error) {
@@ -232,10 +244,35 @@ class BackgroundLocationService {
     }
   }
 
+  // Follows the phone's location switch, also when tracking couldn't start
+  // because it was off.
+  void _watchLocationSwitch() {
+    _serviceStatus ??= Geolocator.getServiceStatusStream().listen((
+      status,
+    ) async {
+      if (status == ServiceStatus.disabled) {
+        _emit(BackgroundTrackingStatus.locationServicesDisabled);
+        return;
+      }
+      if (_positions == null) {
+        unawaited(start());
+        return;
+      }
+      // Android can drop the location stream while location is off, so start
+      // it again.
+      final emulatorGps = await useEmulatorGps;
+      unawaited(_positions?.cancel());
+      _listen(emulatorGps);
+      _log('Location back on; stream restarted');
+      _emit(_activeStatus);
+    });
+  }
+
   /// Stops listening. The open visit and trip stay saved for the next start.
   Future<void> stop() async {
     _stayTimer?.cancel();
     _weatherTimer?.cancel();
+    _promptTimer?.cancel();
     _stay = null;
     await _positions?.cancel();
     _positions = null;
@@ -318,6 +355,32 @@ class BackgroundLocationService {
   Future<void> _restoreState() async {
     _visit = await _tracking.getActiveVisit();
     _trip = await _tracking.getActiveTrip();
+    _last ??= await _lastSavedPosition();
+  }
+
+  // The last reading before the app closed. Without it, a flight during
+  // which the phone restarted the app looks like a jump between two cities.
+  // An old one says nothing about when the user left, so it isn't used.
+  Future<Position?> _lastSavedPosition() async {
+    final sample = await _tracking.getLatestLocationSample();
+    if (sample == null) return null;
+    final at = DateTime.parse(
+      sample[LocationSamplesTable.recordedAt]! as String,
+    );
+    if (DateTime.now().difference(at) > const Duration(hours: 12)) return null;
+    double read(String column) => (sample[column]! as num).toDouble();
+    return Position(
+      timestamp: at,
+      latitude: read(LocationSamplesTable.latitude),
+      longitude: read(LocationSamplesTable.longitude),
+      accuracy: read(LocationSamplesTable.accuracyMetres),
+      speed: read(LocationSamplesTable.speedMetresSecond),
+      altitude: 0,
+      altitudeAccuracy: 0,
+      heading: 0,
+      headingAccuracy: 0,
+      speedAccuracy: 0,
+    );
   }
 
   /// Reads the demo mode setting, which shortens the wait before a stop.
@@ -327,6 +390,8 @@ class BackgroundLocationService {
     _stayTime = demo ? _demoStayTime : _normalStayTime;
     _stayCircle = demo ? _demoStayRadius : _stayRadius;
   }
+
+  bool get _isDemo => _stayTime == _demoStayTime;
 
   /// Turns the "travel mode" motion sensor on or off to match the setting.
   Future<void> syncTripMotion() async {
@@ -381,7 +446,6 @@ class BackgroundLocationService {
     await _deleteOldSamples();
     if (p.accuracy > 180) return; // Too rough to tell where the user is.
 
-    await _addTripDistance(p);
     if (_visit != null) {
       await _checkVisit(p);
     } else {
@@ -400,18 +464,6 @@ class BackgroundLocationService {
     await _tracking.deleteLocationSamplesBefore(
       now.subtract(const Duration(days: 14)),
     );
-  }
-
-  Future<void> _addTripDistance(Position p) async {
-    final trip = _trip;
-    final last = _last;
-    if (trip == null || last == null) return;
-    final metres = _metres(last.latitude, last.longitude, p);
-    final seconds = p.timestamp.difference(last.timestamp).inSeconds.abs();
-    // Skips GPS jumps faster than ~250 km/h.
-    if (metres >= 10 && metres <= (seconds * 70).clamp(500, 10000)) {
-      await _tracking.addTripDistance(trip[TripsTable.id]! as int, metres);
-    }
   }
 
   // A "location update" after the user has moved 220 m (more for a rough
@@ -493,6 +545,7 @@ class BackgroundLocationService {
   }
 
   Future<void> _leaveVisit(Position p) async {
+    _promptTimer?.cancel();
     final visitId = _visit![VisitsTable.id]! as int;
     // Another tracker (the hourly worker) may have ended it already.
     _visit = await _tracking.getActiveVisit();
@@ -635,7 +688,7 @@ class BackgroundLocationService {
     // The arrival is dated back to when the user stopped, so an update
     // saved since then would show up after it.
     await _diary.deleteAutomaticLocationsSince(date, at);
-    final timelineId = await _diary.addTimelineItem(
+    await _diary.addTimelineItem(
       date,
       occurredAt: at,
       textData: isFirstVisit
@@ -659,9 +712,12 @@ class BackgroundLocationService {
     );
     onTimelineChanged?.call();
     _nameLater(_namePlace(placeId, p));
-    if (isFirstVisit) {
-      unawaited(_showNewPlacePrompt(visitId, timelineId, date, p));
-    }
+    _askForPhotoAt(
+      // In a demo, only long enough for the place's name to arrive.
+      _isDemo
+          ? DateTime.now().add(const Duration(seconds: 20))
+          : at.add(photoPromptWait),
+    );
   }
 
   // Ends the open trip and works out how the user travelled: a flight or
@@ -698,11 +754,25 @@ class BackgroundLocationService {
             ? bySpeed
             : byMotion) ??
         bySpeed;
+    final left = await _tracking.getVisit(
+      trip[TripsTable.startVisitId]! as int,
+    );
     await _tracking.endTrip(
       id,
       endedAt: arrivedAt,
       endVisitId: visitId,
       transportMode: transport.name,
+      // The same number the trip's report shows.
+      distanceMetres: TripReport.fromSamples(
+        samples,
+        start: from,
+        end: arrivedAt,
+        from: TimelineItem.mapPoint(
+          left?[VisitsTable.latitude],
+          left?[VisitsTable.longitude],
+        ),
+        to: LatLng(stay.latitude, stay.longitude),
+      ).metres,
     );
     return id;
   }
@@ -1096,61 +1166,62 @@ class BackgroundLocationService {
     p,
   );
 
-  // ---- Photo prompt for a new place ----
+  // ---- Photo prompts ----
 
-  // When the user allows it, a new place that has reviews on Google gets one
-  // "add a photo" notification.
-  Future<void> _showNewPlacePrompt(
-    int visitId,
-    int timelineId,
-    String date,
-    Position p,
-  ) async {
+  // A timer, because the location stream goes quiet while the phone is still.
+  void _askForPhotoAt(DateTime time) {
+    _promptTimer?.cancel();
+    _promptTimer = Timer(time.difference(DateTime.now()), () {
+      _processing = _processing.then((_) => _askForPhoto());
+    });
+  }
+
+  // Suggests adding a photo once the stop has lasted long enough.
+  Future<void> _askForPhoto() async {
+    final visitId = _visit?[VisitsTable.id] as int?;
+    final userId = FirebaseAuth.instance.currentUser?.uid;
+    if (visitId == null || userId == null) return;
     try {
-      if (!await _canPrompt(visitId)) return;
-      final venue = await const ReviewedVenueService().lookup(
-        latitude: p.latitude,
-        longitude: p.longitude,
-        accuracyMetres: p.accuracy,
+      if (!await _photoPromptsOn()) return;
+      final now = DateTime.now();
+      final stop = await _tracking.getPhotoPromptInfo(visitId, now);
+      if (stop == null) return;
+      DateTime? read(String column) =>
+          DateTime.tryParse(stop[column] as String? ?? '');
+      final name = Neighbourhood.decode(stop['neighbourhood']);
+      final time = photoPromptTime(
+        arrivedAt: read('arrived_at')!,
+        lastVisit: read('last_visit'),
+        name: name,
+        isSavedPlace: stop['is_user_named'] == 1,
+        askedToday: stop['asked_today']! as int,
+        lastAsked: read('last_asked'),
+        demo: _isDemo,
       );
-      if (venue == null || !await _canPrompt(visitId)) return;
-      final firstTime = await _settings.addSettingIfAbsent(
-        'reviewed_venue_prompt_${venue.userId}_${venue.placeId}',
-        'true',
-      );
-      if (!firstTime) return;
-      final promptId = await _tracking.addMemoryPrompt(
+      if (time == null) return _log('No photo prompt for this stop');
+      if (time.isAfter(now)) return _askForPhotoAt(time);
+      final cardId = stop['card_id']! as int;
+      await _notifications.showPhotoPrompt(
         visitId: visitId,
-        timelineItemId: timelineId,
-        createdAt: p.timestamp,
+        placeName: name?.name,
+        userId: userId,
+        dateKey: stop['entry_date']! as String,
+        timelineItemId: cardId,
       );
-      if (promptId == 0) return;
-      await _notifications.showNewPlacePrompt(
+      await _tracking.addPhotoPrompt(
         visitId: visitId,
-        userId: venue.userId,
-        dateKey: date,
-        timelineItemId: timelineId,
+        timelineItemId: cardId,
+        shownAt: now,
       );
-      await _tracking.updateMemoryPromptStatus(
-        promptId,
-        status: 'shown',
-        shownAt: DateTime.now(),
-      );
+      _log('Photo prompt shown');
     } catch (error) {
       _log('Photo prompt failed', error);
     }
   }
 
-  Future<bool> _canPrompt(int visitId) async {
-    final notifications = await _settings.getSetting('notifications_enabled');
-    final prompts = await _settings.getSetting(
-      DiarySettingsKeys.reviewedVenuePrompts,
-    );
-    return _positions != null &&
-        _visit?[VisitsTable.id] == visitId &&
-        notifications == 'true' &&
-        prompts == 'true';
-  }
+  Future<bool> _photoPromptsOn() async =>
+      await _settings.getSetting('notifications_enabled') == 'true' &&
+      await _settings.getSetting(DiarySettingsKeys.photoPrompts) != 'false';
 
   void _log(String message, [Object? error]) =>
       unawaited(DiagnosticLogService.record('tracking', message, error: error));

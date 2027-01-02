@@ -102,6 +102,87 @@ void main() {
     },
   );
 
+  testWidgets('a note that could not be saved stays open to try again', (
+    tester,
+  ) async {
+    final notifications = _TestNotifications()
+      ..tap(NotificationService.timelinePayload(_userId, _visitDate, _itemId));
+    addTearDown(notifications.close);
+    final database = _TestDiaryDatabase()..failSaving = true;
+    await tester.pumpWidget(_app(notifications, database));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, 'A long story');
+    final save = find.widgetWithText(FilledButton, 'Save');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Could not save this note. Please try again.'),
+      findsOneWidget,
+    );
+    expect(find.text('A long story'), findsOneWidget);
+
+    database.failSaving = false;
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(database.savedText, 'A long story');
+    expect(find.byTooltip('Close snippet'), findsNothing);
+  });
+
+  testWidgets('Today says when the phone’s location is off', (tester) async {
+    final notifications = _TestNotifications();
+    addTearDown(notifications.close);
+    await tester.pumpWidget(
+      _app(
+        notifications,
+        _TestDiaryDatabase(),
+        tracking: BackgroundTrackingStatus.locationServicesDisabled,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('location is off'), findsOneWidget);
+    expect(find.textContaining('Allow all the time'), findsNothing);
+    await tester.tap(find.text('Not now'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('location is off'), findsNothing);
+  });
+
+  testWidgets('closing a note asks first only when something would be lost', (
+    tester,
+  ) async {
+    final notifications = _TestNotifications();
+    addTearDown(notifications.close);
+    await tester.pumpWidget(_app(notifications, _TestDiaryDatabase()));
+    await tester.pumpAndSettle();
+    final close = find.byTooltip('Close snippet');
+    Future<void> openNote() async {
+      notifications.tap(
+        NotificationService.timelinePayload(_userId, _visitDate, _itemId),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await openNote();
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+
+    await openNote();
+    await tester.enterText(find.byType(TextField).first, 'A long story');
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(find.text('Discard this note?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('A long story'), findsOneWidget);
+
+    await tester.binding.handlePopRoute(); // Android's Back button.
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+  });
+
   testWidgets(
     'handles taps while open and skips unavailable or other-account entries',
     (tester) async {
@@ -134,7 +215,11 @@ void main() {
   );
 }
 
-Widget _app(NotificationService notifications, DiaryDatabase database) {
+Widget _app(
+  NotificationService notifications,
+  DiaryDatabase database, {
+  BackgroundTrackingStatus tracking = BackgroundTrackingStatus.active,
+}) {
   return ProviderScope(
     overrides: [
       notificationServiceProvider.overrideWithValue(notifications),
@@ -144,7 +229,9 @@ Widget _app(NotificationService notifications, DiaryDatabase database) {
       authenticatedUserProvider.overrideWith((ref) => Stream.value(null)),
       settingsViewModelProvider.overrideWith(_TestSettings.new),
       todayViewModelProvider.overrideWith(_TestToday.new),
-      backgroundTrackingControllerProvider.overrideWith(_TestTracking.new),
+      backgroundTrackingControllerProvider.overrideWith(
+        () => _TestTracking(tracking),
+      ),
     ],
     child: const MaterialApp(home: AppShell(userId: _userId)),
   );
@@ -177,6 +264,7 @@ class _TestDiaryDatabase extends Fake implements DiaryDatabase {
   ({String dateKey, int itemId})? saved;
   String? savedText;
   List<DiaryMediaInput> savedMedia = [];
+  bool failSaving = false;
 
   @override
   Future<List<DiaryEntryMap>> getAllEntriesNewestFirst() async => [];
@@ -214,7 +302,9 @@ class _TestDiaryDatabase extends Fake implements DiaryDatabase {
     required String mood,
     required List<DiaryMediaInput> media,
     DateTime? movedTo,
+    int? locationSnapshotId,
   }) async {
+    if (failSaving) throw StateError('The database is busy.');
     saved = (dateKey: date, itemId: id);
     savedText = text;
     savedMedia = media;
@@ -222,9 +312,12 @@ class _TestDiaryDatabase extends Fake implements DiaryDatabase {
 }
 
 class _TestTracking extends BackgroundTrackingController {
+  _TestTracking([this.status = BackgroundTrackingStatus.active]);
+
+  final BackgroundTrackingStatus status;
+
   @override
-  Future<BackgroundTrackingStatus> build() async =>
-      BackgroundTrackingStatus.active;
+  Future<BackgroundTrackingStatus> build() async => status;
 
   @override
   Future<void> checkWeatherNow() async {}

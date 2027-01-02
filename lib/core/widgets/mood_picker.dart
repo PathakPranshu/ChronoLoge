@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../themes/app_tokens.dart';
+import '../utils/display_helpers.dart';
 
 /// A small popup that lets the user choose one of the supported moods.
 class MoodPicker extends StatefulWidget {
@@ -18,21 +19,10 @@ class MoodPicker extends StatefulWidget {
 }
 
 class _MoodPickerState extends State<MoodPicker> {
-  // The name is saved in SQLite. The emoji is only used for display.
-  static const moods = [
-    ('Great', '😄'),
-    ('Happy', '😊'),
-    ('Calm', '😌'),
-    ('Tired', '😴'),
-    ('Sad', '😔'),
-    ('Stressed', '😣'),
-  ];
-
   final MenuController _menu = MenuController();
 
   @override
   Widget build(BuildContext context) {
-    final selectedEmoji = _findSelectedEmoji();
     final colors = Theme.of(context).colorScheme;
 
     return MenuAnchor(
@@ -47,28 +37,32 @@ class _MoodPickerState extends State<MoodPicker> {
               spacing: 6,
               runSpacing: 6,
               children: [
-                for (final mood in moods)
+                for (final MapEntry(key: mood, value: emoji)
+                    in moodEmojis.entries)
                   Tooltip(
-                    message: mood.$1,
+                    message: mood,
                     child: Semantics(
-                      label: mood.$1,
-                      selected: widget.selectedMood == mood.$1,
+                      label: mood,
+                      selected: widget.selectedMood == mood,
                       button: true,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(12),
-                        onTap: () => _chooseMood(mood.$1),
+                        onTap: () {
+                          widget.onSelected(mood);
+                          _menu.close();
+                        },
                         child: Container(
                           width: 48,
                           height: 44,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: widget.selectedMood == mood.$1
+                            color: widget.selectedMood == mood
                                 ? colors.secondaryContainer
                                 : null,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Text(
-                            mood.$2,
+                            emoji,
                             style: const TextStyle(fontSize: 24),
                           ),
                         ),
@@ -95,24 +89,12 @@ class _MoodPickerState extends State<MoodPicker> {
           dimension: 24,
           child: FittedBox(
             child: Text(
-              selectedEmoji ?? '🙂',
+              moodEmoji(widget.selectedMood) ?? '🙂',
               style: const TextStyle(fontSize: 22, height: 1),
             ),
           ),
         ),
       ),
     );
-  }
-
-  String? _findSelectedEmoji() {
-    for (final mood in moods) {
-      if (mood.$1 == widget.selectedMood) return mood.$2;
-    }
-    return null;
-  }
-
-  void _chooseMood(String mood) {
-    widget.onSelected(mood);
-    _menu.close();
   }
 }

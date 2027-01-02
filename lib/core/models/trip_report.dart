@@ -28,7 +28,7 @@ class TripReport {
     required DateTime end,
     LatLng? from,
     LatLng? to,
-    double fallbackMetres = 0,
+    double routeMetres = 0,
   }) {
     final usable = [
       for (final sample in samples)
@@ -93,7 +93,9 @@ class TripReport {
     }
     return TripReport(
       time: end.difference(start),
-      metres: metres > 0 ? metres : fallbackMetres,
+      // Readings can be missing (a flight, or older than 14 days), but the
+      // trip was never shorter than its line on the map.
+      metres: math.max(metres, routeMetres),
       topKmh: top,
       slow: slow,
       stretches: stretches,

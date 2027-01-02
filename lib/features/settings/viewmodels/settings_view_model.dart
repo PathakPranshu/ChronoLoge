@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/database_constants.dart';
 import '../../../core/database/database_providers.dart';
-import '../../../core/database/settings_database.dart';
 import '../../../core/services/trip_motion_service.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../authentication/viewmodels/authentication_view_model.dart';
@@ -14,6 +13,24 @@ final settingsViewModelProvider =
     AsyncNotifierProvider<SettingsViewModel, AppSettings>(
       SettingsViewModel.new,
     );
+
+// The display settings most screens need, so each page doesn't repeat how to
+// read them (and the defaults while settings are still loading).
+final use24HourProvider = Provider<bool>(
+  (ref) =>
+      ref.watch(settingsViewModelProvider).value?.timeFormat !=
+      TimeFormat.hour12,
+);
+final useFahrenheitProvider = Provider<bool>(
+  (ref) =>
+      ref.watch(settingsViewModelProvider).value?.temperatureUnit ==
+      TemperatureUnit.fahrenheit,
+);
+final useMilesProvider = Provider<bool>(
+  (ref) =>
+      ref.watch(settingsViewModelProvider).value?.distanceUnit ==
+      DistanceUnit.miles,
+);
 
 /// Loads settings from SQLite and updates one setting at a time.
 class SettingsViewModel extends AsyncNotifier<AppSettings> {
@@ -31,79 +48,171 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
   static const _dailyReminderHourKey = 'daily_reminder_hour';
   static const _dailyReminderMinuteKey = 'daily_reminder_minute';
 
-  SettingsDatabase get _database => ref.read(settingsDatabaseProvider);
-
   @override
   Future<AppSettings> build() async {
     final database = ref.watch(settingsDatabaseProvider);
     final userId = ref.watch(authenticatedUserProvider).value?.uid;
-    final values = await Future.wait([
-      database.getSetting(_themeKey),
-      database.getSetting(_accentKey),
-      database.getSetting(_backupsKey),
-      database.getSetting(DiarySettingsKeys.newsInterests),
-      database.getSetting(_temperatureUnitKey),
-      database.getSetting(_distanceUnitKey),
-      database.getSetting(_timeFormatKey),
-      database.getSetting(DiarySettingsKeys.automaticTracking),
-      database.getSetting(_healthIntegrationKey),
-      database.getSetting(_notificationsKey),
-      database.getSetting(_dailyReminderKey),
-      database.getSetting(_dailyReminderHourKey),
-      database.getSetting(_dailyReminderMinuteKey),
-      database.getSetting(DiarySettingsKeys.reviewedVenuePrompts),
-      database.getSetting(DiarySettingsKeys.landmarkRecognition),
-      database.getSetting(DiarySettingsKeys.tripMotionStart),
-      database.getSetting(_fontKey),
-      database.getSetting(DiarySettingsKeys.cyclingDetection),
-      database.getSetting(_textScaleKey),
-      database.getSetting(DiarySettingsKeys.demoMode),
-      if (userId != null)
-        database.getSetting(DiarySettingsKeys.automaticSummaryStart(userId)),
-    ]);
+    final saved = await database.getAllSettings();
 
     // Automatic summaries are on unless the user turned them off: the first
     // time an account opens the app, summaries start from that day.
-    var summaryStart = userId == null ? null : values[20];
-    if (userId != null && summaryStart == null) {
-      summaryStart = formatDateKey(DateTime.now());
-      await database.setSetting(
-        DiarySettingsKeys.automaticSummaryStart(userId),
-        summaryStart,
-      );
+    var summariesEnabled = false;
+    if (userId != null) {
+      final key = DiarySettingsKeys.automaticSummaryStart(userId);
+      if (!saved.containsKey(key)) {
+        saved[key] = formatDateKey(DateTime.now());
+        await database.setSetting(key, saved[key]!);
+      }
+      summariesEnabled = saved[key]!.isNotEmpty;
+    }
+
+    // Settings that are off until turned on, or on until turned off.
+    bool isOn(String key) => saved[key] == 'true';
+    bool isNotOff(String key) => saved[key] != 'false';
+    int number(String key, {required int max, required int fallback}) {
+      final value = int.tryParse(saved[key] ?? '');
+      return value != null && value >= 0 && value <= max ? value : fallback;
     }
 
     return AppSettings(
-      isDarkMode: values[0] == 'dark',
+      isDarkMode: saved[_themeKey] == 'dark',
+      fontFamily: saved[_fontKey] ?? '',
+      textScale: double.tryParse(saved[_textScaleKey] ?? '') ?? 1.0,
       accentColorValue:
-          int.tryParse(values[1] ?? '') ?? AppSettings.defaultAccentColorValue,
-      backupsEnabled: values[2] == 'true',
-      newsInterests: _decodeNewsInterests(values[3]),
-      temperatureUnit: values[4] == 'fahrenheit'
+          int.tryParse(saved[_accentKey] ?? '') ??
+          AppSettings.defaultAccentColorValue,
+      backupsEnabled: isOn(_backupsKey),
+      newsInterests: _decodeNewsInterests(
+        saved[DiarySettingsKeys.newsInterests],
+      ),
+      temperatureUnit: saved[_temperatureUnitKey] == 'fahrenheit'
           ? TemperatureUnit.fahrenheit
           : TemperatureUnit.celsius,
-      distanceUnit: values[5] == 'miles'
+      distanceUnit: saved[_distanceUnitKey] == 'miles'
           ? DistanceUnit.miles
           : DistanceUnit.kilometers,
-      timeFormat: values[6] == '12_hour'
+      timeFormat: saved[_timeFormatKey] == '12_hour'
           ? TimeFormat.hour12
           : TimeFormat.hour24,
-      automaticTrackingEnabled: values[7] != 'false',
-      healthIntegrationEnabled: values[8] == 'true',
-      notificationsEnabled: values[9] == 'true',
-      dailyReminderEnabled: values[10] != 'false',
-      dailyReminderHour: _validHour(values[11]),
-      dailyReminderMinute: _validMinute(values[12]),
-      newPlacePromptsEnabled: values[13] == 'true',
-      // On unless the user turned it off.
-      landmarkRecognitionEnabled: values[14] != 'false',
-      tripMotionEnabled: DateTime.tryParse(values[15] ?? '') != null,
-      fontFamily: values[16] ?? '',
-      cyclingDetectionEnabled: values[17] == 'true',
-      textScale: double.tryParse(values[18] ?? '') ?? 1.0,
-      demoModeEnabled: values[19] == 'true',
-      automaticSummariesEnabled: summaryStart?.isNotEmpty ?? false,
+      automaticTrackingEnabled: isNotOff(DiarySettingsKeys.automaticTracking),
+      // Holds the moment motion access was granted, or '' when it is off.
+      tripMotionEnabled:
+          DateTime.tryParse(saved[DiarySettingsKeys.tripMotionStart] ?? '') !=
+          null,
+      cyclingDetectionEnabled: isOn(DiarySettingsKeys.cyclingDetection),
+      landmarkRecognitionEnabled: isNotOff(
+        DiarySettingsKeys.landmarkRecognition,
+      ),
+      automaticSummariesEnabled: summariesEnabled,
+      healthIntegrationEnabled: isOn(_healthIntegrationKey),
+      notificationsEnabled: isOn(_notificationsKey),
+      dailyReminderEnabled: isNotOff(_dailyReminderKey),
+      dailyReminderHour: number(_dailyReminderHourKey, max: 23, fallback: 20),
+      dailyReminderMinute: number(
+        _dailyReminderMinuteKey,
+        max: 59,
+        fallback: 0,
+      ),
+      photoPromptsEnabled: isNotOff(DiarySettingsKeys.photoPrompts),
+      demoModeEnabled: isOn(DiarySettingsKeys.demoMode),
     );
+  }
+
+  // Saves one choice and shows it. The database comes first because the
+  // tracking service reads it again as soon as the shown settings change.
+  Future<void> _save(
+    String key,
+    Object value,
+    AppSettings Function(AppSettings settings) change,
+  ) async {
+    await ref.read(settingsDatabaseProvider).setSetting(key, '$value');
+    if (ref.mounted) state = AsyncData(change(state.requireValue));
+  }
+
+  // The same, but the control moves at once and goes back if saving fails.
+  Future<void> _showThenSave(
+    String key,
+    Object value,
+    AppSettings Function(AppSettings settings) change,
+  ) async {
+    final before = state.requireValue;
+    state = AsyncData(change(before));
+    try {
+      await ref.read(settingsDatabaseProvider).setSetting(key, '$value');
+    } catch (_) {
+      if (ref.mounted) state = AsyncData(before);
+      rethrow;
+    }
+  }
+
+  // ---- Appearance and units ----
+
+  Future<void> setDarkMode(bool enabled) => _showThenSave(
+    _themeKey,
+    enabled ? 'dark' : 'light',
+    (settings) => settings.copyWith(isDarkMode: enabled),
+  );
+
+  Future<void> setFontFamily(String family) => _save(
+    _fontKey,
+    family,
+    (settings) => settings.copyWith(fontFamily: family),
+  );
+
+  Future<void> setTextScale(double value) {
+    // The slider moves in steps of 10%; rounding keeps values like 1.2
+    // exact.
+    final scale = (value * 10).round() / 10;
+    return _showThenSave(
+      _textScaleKey,
+      scale,
+      (settings) => settings.copyWith(textScale: scale),
+    );
+  }
+
+  Future<void> setAccentColor(int colorValue) => _showThenSave(
+    _accentKey,
+    colorValue,
+    (settings) => settings.copyWith(accentColorValue: colorValue),
+  );
+
+  Future<void> setTemperatureUnit(TemperatureUnit unit) => _save(
+    _temperatureUnitKey,
+    unit.name,
+    (settings) => settings.copyWith(temperatureUnit: unit),
+  );
+
+  Future<void> setDistanceUnit(DistanceUnit unit) => _save(
+    _distanceUnitKey,
+    unit.name,
+    (settings) => settings.copyWith(distanceUnit: unit),
+  );
+
+  Future<void> setTimeFormat(TimeFormat format) => _save(
+    _timeFormatKey,
+    format == TimeFormat.hour12 ? '12_hour' : '24_hour',
+    (settings) => settings.copyWith(timeFormat: format),
+  );
+
+  // ---- Automatic diary ----
+
+  Future<void> setAutomaticTrackingEnabled(bool enabled) => _showThenSave(
+    DiarySettingsKeys.automaticTracking,
+    enabled,
+    (settings) => settings.copyWith(automaticTrackingEnabled: enabled),
+  );
+
+  // Off by default: bike pace looks like slow traffic, so without this
+  // those trips are just "Moved". Turning it on also asks for the motion
+  // sensor, which tells a bike from slow traffic far better than GPS speed.
+  // Returns false when motion access is unavailable (GPS speed only then).
+  Future<bool> setCyclingDetectionEnabled(bool enabled) async {
+    await _save(
+      DiarySettingsKeys.cyclingDetection,
+      enabled,
+      (settings) => settings.copyWith(cyclingDetectionEnabled: enabled),
+    );
+    return setTripMotionEnabled(enabled);
   }
 
   // Records when permission was granted so older motion history stays unread.
@@ -112,248 +221,115 @@ class SettingsViewModel extends AsyncNotifier<AppSettings> {
       return false;
     }
     if (!ref.mounted) return false;
-    await _writeSetting(
+    await _save(
       DiarySettingsKeys.tripMotionStart,
       enabled ? DateTime.now().toUtc().toIso8601String() : '',
+      (settings) => settings.copyWith(tripMotionEnabled: enabled),
     );
-    if (ref.mounted) {
-      state = AsyncData(
-        state.requireValue.copyWith(tripMotionEnabled: enabled),
-      );
-    }
     return true;
   }
 
-  // Off by default: bike pace looks like slow traffic, so without this
-  // those trips are just "Moved". Turning it on also asks for the motion
-  // sensor, which tells a bike from slow traffic far better than GPS speed.
-  // Returns false when motion access is unavailable (GPS speed only then).
-  Future<bool> setCyclingDetectionEnabled(bool enabled) async {
-    await _writeSetting(DiarySettingsKeys.cyclingDetection, enabled.toString());
-    if (ref.mounted) {
-      state = AsyncData(
-        state.requireValue.copyWith(cyclingDetectionEnabled: enabled),
-      );
-    }
-    return setTripMotionEnabled(enabled);
-  }
-
-  // Saves whether stop coordinates may be sent to Google to name places.
-  Future<void> setLandmarkRecognitionEnabled(bool enabled) async {
-    await _writeSetting(
-      DiarySettingsKeys.landmarkRecognition,
-      enabled.toString(),
-    );
-    state = AsyncData(
-      state.requireValue.copyWith(landmarkRecognitionEnabled: enabled),
-    );
-  }
+  // Whether stop coordinates may be sent to Google to name places.
+  Future<void> setLandmarkRecognitionEnabled(bool enabled) => _save(
+    DiarySettingsKeys.landmarkRecognition,
+    enabled,
+    (settings) => settings.copyWith(landmarkRecognitionEnabled: enabled),
+  );
 
   Future<void> setAutomaticSummariesEnabled(bool enabled) async {
     final userId = ref.read(authenticatedUserProvider).value?.uid;
     if (userId == null) return;
-    await _writeSetting(
+    await _save(
       DiarySettingsKeys.automaticSummaryStart(userId),
       enabled ? formatDateKey(DateTime.now()) : '',
-    );
-    if (ref.read(authenticatedUserProvider).value?.uid == userId) {
-      state = AsyncData(
-        state.requireValue.copyWith(automaticSummariesEnabled: enabled),
-      );
-    }
-  }
-
-  Future<void> setDarkMode(bool enabled) async {
-    final current = state.requireValue;
-    state = AsyncData(current.copyWith(isDarkMode: enabled));
-    try {
-      await _writeSetting(_themeKey, enabled ? 'dark' : 'light');
-    } catch (_) {
-      state = AsyncData(current);
-      rethrow;
-    }
-  }
-
-  Future<void> setFontFamily(String family) async {
-    await _writeSetting(_fontKey, family);
-    if (ref.mounted) {
-      state = AsyncData(state.requireValue.copyWith(fontFamily: family));
-    }
-  }
-
-  Future<void> setDemoModeEnabled(bool enabled) async {
-    await _writeSetting(DiarySettingsKeys.demoMode, enabled.toString());
-    state = AsyncData(state.requireValue.copyWith(demoModeEnabled: enabled));
-  }
-
-  Future<void> setTextScale(double value) async {
-    // The slider moves in steps of 10%; rounding keeps values like 1.2
-    // exact.
-    final scale = (value * 10).round() / 10;
-    state = AsyncData(state.requireValue.copyWith(textScale: scale));
-    await _writeSetting(_textScaleKey, scale.toString());
-  }
-
-  Future<void> setAccentColor(int colorValue) async {
-    final current = state.requireValue;
-    state = AsyncData(current.copyWith(accentColorValue: colorValue));
-    try {
-      await _writeSetting(_accentKey, colorValue.toString());
-    } catch (_) {
-      state = AsyncData(current);
-      rethrow;
-    }
-  }
-
-  // Flips the switch right away and puts it back if the save fails.
-  Future<void> setBackupsEnabled(bool enabled) async {
-    final current = state.requireValue;
-    state = AsyncData(current.copyWith(backupsEnabled: enabled));
-    try {
-      await _writeSetting(_backupsKey, enabled.toString());
-    } catch (_) {
-      state = AsyncData(current);
-      rethrow;
-    }
-  }
-
-  Future<void> setTemperatureUnit(TemperatureUnit unit) async {
-    await _writeSetting(
-      _temperatureUnitKey,
-      unit == TemperatureUnit.fahrenheit ? 'fahrenheit' : 'celsius',
-    );
-    state = AsyncData(state.requireValue.copyWith(temperatureUnit: unit));
-  }
-
-  Future<void> setDistanceUnit(DistanceUnit unit) async {
-    await _writeSetting(
-      _distanceUnitKey,
-      unit == DistanceUnit.miles ? 'miles' : 'kilometers',
-    );
-    state = AsyncData(state.requireValue.copyWith(distanceUnit: unit));
-  }
-
-  Future<void> setTimeFormat(TimeFormat format) async {
-    await _writeSetting(
-      _timeFormatKey,
-      format == TimeFormat.hour12 ? '12_hour' : '24_hour',
-    );
-    state = AsyncData(state.requireValue.copyWith(timeFormat: format));
-  }
-
-  Future<void> setAutomaticTrackingEnabled(bool enabled) async {
-    final current = state.requireValue;
-    state = AsyncData(current.copyWith(automaticTrackingEnabled: enabled));
-    try {
-      await _writeSetting(
-        DiarySettingsKeys.automaticTracking,
-        enabled.toString(),
-      );
-    } catch (_) {
-      state = AsyncData(current);
-      rethrow;
-    }
-  }
-
-  // Saves whether ChronoLoge may import steps and workouts.
-  Future<void> setHealthIntegrationEnabled(bool enabled) async {
-    await _writeSetting(_healthIntegrationKey, enabled.toString());
-    state = AsyncData(
-      state.requireValue.copyWith(healthIntegrationEnabled: enabled),
-    );
-  }
-
-  // Saves the master notification preference.
-  Future<void> setNotificationsEnabled(bool enabled) async {
-    await _writeSetting(_notificationsKey, enabled.toString());
-    state = AsyncData(
-      state.requireValue.copyWith(notificationsEnabled: enabled),
-    );
-  }
-
-  // Saves whether the daily diary reminder should be scheduled.
-  Future<void> setDailyReminderEnabled(bool enabled) async {
-    await _writeSetting(_dailyReminderKey, enabled.toString());
-    state = AsyncData(
-      state.requireValue.copyWith(dailyReminderEnabled: enabled),
-    );
-  }
-
-  // Saves the user's preferred local reminder time.
-  Future<void> setDailyReminderTime({
-    required int hour,
-    required int minute,
-  }) async {
-    await Future.wait([
-      _writeSetting(_dailyReminderHourKey, hour.toString()),
-      _writeSetting(_dailyReminderMinuteKey, minute.toString()),
-    ]);
-    state = AsyncData(
-      state.requireValue.copyWith(
-        dailyReminderHour: hour,
-        dailyReminderMinute: minute,
-      ),
-    );
-  }
-
-  // Saves whether first visits may show a photo prompt.
-  Future<void> setNewPlacePromptsEnabled(bool enabled) async {
-    await _writeSetting(
-      DiarySettingsKeys.reviewedVenuePrompts,
-      enabled.toString(),
-    );
-    state = AsyncData(
-      state.requireValue.copyWith(newPlacePromptsEnabled: enabled),
+      // Another account may have signed in while this was saving.
+      (settings) => ref.read(authenticatedUserProvider).value?.uid == userId
+          ? settings.copyWith(automaticSummariesEnabled: enabled)
+          : settings,
     );
   }
 
   Future<void> addNewsInterest(String interest) async {
-    final cleanInterest = interest.trim();
-    if (cleanInterest.isEmpty) return;
-
-    final current = state.requireValue;
-    final alreadyExists = current.newsInterests.any(
-      (item) => item.toLowerCase() == cleanInterest.toLowerCase(),
+    final topic = interest.trim();
+    final interests = state.requireValue.newsInterests;
+    final exists = interests.any(
+      (item) => item.toLowerCase() == topic.toLowerCase(),
     );
-    if (alreadyExists) return;
-
-    await _setNewsInterests([...current.newsInterests, cleanInterest]);
+    if (topic.isEmpty || exists) return;
+    await _setNewsInterests([...interests, topic]);
   }
 
-  Future<void> removeNewsInterest(String interest) async {
-    final current = state.requireValue;
-    await _setNewsInterests(
-      current.newsInterests.where((item) => item != interest).toList(),
+  Future<void> removeNewsInterest(String interest) => _setNewsInterests([
+    ...state.requireValue.newsInterests.where((item) => item != interest),
+  ]);
+
+  Future<void> _setNewsInterests(List<String> interests) => _save(
+    DiarySettingsKeys.newsInterests,
+    jsonEncode(interests),
+    (settings) => settings.copyWith(newsInterests: interests),
+  );
+
+  Future<void> setDemoModeEnabled(bool enabled) => _save(
+    DiarySettingsKeys.demoMode,
+    enabled,
+    (settings) => settings.copyWith(demoModeEnabled: enabled),
+  );
+
+  // ---- Health, backups and notifications ----
+
+  Future<void> setHealthIntegrationEnabled(bool enabled) => _save(
+    _healthIntegrationKey,
+    enabled,
+    (settings) => settings.copyWith(healthIntegrationEnabled: enabled),
+  );
+
+  Future<void> setBackupsEnabled(bool enabled) => _showThenSave(
+    _backupsKey,
+    enabled,
+    (settings) => settings.copyWith(backupsEnabled: enabled),
+  );
+
+  Future<void> setNotificationsEnabled(bool enabled) => _save(
+    _notificationsKey,
+    enabled,
+    (settings) => settings.copyWith(notificationsEnabled: enabled),
+  );
+
+  Future<void> setDailyReminderEnabled(bool enabled) => _save(
+    _dailyReminderKey,
+    enabled,
+    (settings) => settings.copyWith(dailyReminderEnabled: enabled),
+  );
+
+  Future<void> setDailyReminderTime({
+    required int hour,
+    required int minute,
+  }) async {
+    await _save(
+      _dailyReminderHourKey,
+      hour,
+      (settings) => settings.copyWith(dailyReminderHour: hour),
+    );
+    await _save(
+      _dailyReminderMinuteKey,
+      minute,
+      (settings) => settings.copyWith(dailyReminderMinute: minute),
     );
   }
 
-  Future<void> _setNewsInterests(List<String> interests) async {
-    await _writeSetting(DiarySettingsKeys.newsInterests, jsonEncode(interests));
-    state = AsyncData(state.requireValue.copyWith(newsInterests: interests));
-  }
-
-  Future<void> _writeSetting(String name, String value) async {
-    await _database.setSetting(name, value);
-  }
+  // Whether stops somewhere new may ask for a photo.
+  Future<void> setPhotoPromptsEnabled(bool enabled) => _save(
+    DiarySettingsKeys.photoPrompts,
+    enabled,
+    (settings) => settings.copyWith(photoPromptsEnabled: enabled),
+  );
 
   static List<String> _decodeNewsInterests(String? storedValue) {
-    if (storedValue == null || storedValue.isEmpty) return const [];
     try {
-      final decoded = jsonDecode(storedValue);
-      if (decoded is! List<dynamic>) return const [];
-      return decoded.whereType<String>().toList(growable: false);
+      final decoded = jsonDecode(storedValue ?? '[]');
+      return decoded is List ? [...decoded.whereType<String>()] : const [];
     } on FormatException {
       return const [];
     }
-  }
-
-  static int _validHour(String? value) {
-    final hour = int.tryParse(value ?? '');
-    return hour != null && hour >= 0 && hour <= 23 ? hour : 20;
-  }
-
-  static int _validMinute(String? value) {
-    final minute = int.tryParse(value ?? '');
-    return minute != null && minute >= 0 && minute <= 59 ? minute : 0;
   }
 }

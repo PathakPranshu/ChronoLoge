@@ -20,11 +20,11 @@ test("validates a completed local day and sends only supported fields", () => {
   assert.equal(parseDiaryRequest({ ...request, events: [{ time: "13:00" }] }, now), null);
 });
 
-test("allows a manual draft for today and limits the news window to now", () => {
+test("allows a manual draft for today, but not for a day that has not started", () => {
   const afternoon = Date.parse("2026-11-29T07:30:00Z");
   assert.equal(parseDiaryRequest(request, afternoon), null);
   const manual = { ...request, manual: true };
-  assert.equal(parseDiaryRequest(manual, afternoon).end, afternoon);
+  assert.equal(parseDiaryRequest(manual, afternoon).date, request.date);
   assert.equal(parseDiaryRequest(manual, Date.parse(request.dayStart) - 1), null);
 });
 
@@ -141,42 +141,70 @@ test("passes detected trip modes while omitting uncertain ones", async () => {
   });
 });
 
-test("drafts a title and summary plus a separate news snippet with source links", async () => {
-  const input = parseDiaryRequest(request, now);
-  const generate = async (_, fields) => {
-    if (fields.events) {
+const draft = { title: "Museum afternoon", summary: "I visited a museum in the afternoon." };
+
+// What Gemini returns after a search: its text and the pages it is based on.
+function newsAnswer(text, pages = [], matched = pages.map((_, index) => index)) {
+  return {
+    content: { parts: [{ text: "Thinking about it", thought: true }, { text }] },
+    groundingMetadata: {
+      groundingChunks: pages.map(([title, uri]) => ({ web: { title, uri } })),
+      groundingSupports: [{ groundingChunkIndices: matched }],
+    },
+  };
+}
+
+async function newsPart(answer) {
+  const { summary } = await generateDiaryDraft(
+    parseDiaryRequest(request, now), async () => draft, async () => answer);
+  return summary.slice(draft.summary.length);
+}
+
+test("adds news that Gemini searched for, without sending it the diary", async () => {
+  let asked;
+  const result = await generateDiaryDraft(
+    parseDiaryRequest({ ...request, newsTopics: ["AI", "something good"] }, now),
+    async (_, fields) => {
       assert.deepEqual(Object.keys(fields), ["date", "events"]);
-      return { title: "Museum afternoon", summary: "I visited a museum in the afternoon." };
-    }
-    assert.deepEqual(Object.keys(fields), ["topics", "headlines"]);
-    return { snippet: "A new telescope has opened.", selected: [0, 0, 100] };
-  };
-  const findNews = async (fields) => {
-    assert.deepEqual(Object.keys(fields), ["newsTopics", "start", "end"]);
-    return [{ title: "A new telescope opens", url: "https://example.com/telescope" }];
-  };
-  assert.deepEqual(await generateDiaryDraft(input, generate, findNews), {
-    title: "Museum afternoon",
-    summary: "I visited a museum in the afternoon.\n\nNews highlights\nA new telescope has opened.\n\nhttps://example.com/telescope",
+      return draft;
+    },
+    async (fields) => {
+      asked = fields;
+      return newsAnswer("A new **telescope** has opened.", [["example.com", "https://example.com/a_(b)"]]);
+    },
+  );
+  assert.deepEqual(asked, { date: "2026-11-29", topics: ["AI", "something good"] });
+  assert.deepEqual(result, {
+    title: draft.title,
+    summary: `${draft.summary}\n\nNews highlights\nA new telescope has opened.\n\n` +
+      "Sources: [example.com](https://example.com/a_%28b%29)",
   });
 });
 
-test("omits unsourced news rather than saving an invented article", async () => {
-  const draft = { title: "Museum afternoon", summary: "I visited a museum." };
-  assert.deepEqual(await generateDiaryDraft(
-    parseDiaryRequest(request, now),
-    async (_, fields) => fields.events ? draft : { snippet: "Unsourced news", selected: [99] },
-    async () => [{ title: "A new telescope opens", url: "https://example.com/telescope" }],
-  ), draft);
+test("lists only the pages the news is based on, each site once", async () => {
+  const pages = [
+    ["unused.com", "https://unused.com"],
+    ["b.com", "https://b.com/1"],
+    ["a.com", "https://a.com"],
+    ["b.com", "https://b.com/2"],
+    ["unsafe.com", "http://unsafe.com"],
+  ];
+  const news = await newsPart(newsAnswer("None of the trains ran.", pages, [1, 2, 3, 4]));
+  assert.ok(news.endsWith("Sources: [b.com](https://b.com/1), [a.com](https://a.com/)"), news);
 });
 
-test("still saves a useful draft when the news index fails", async () => {
-  const draft = { title: "Museum afternoon", summary: "I visited a museum." };
-  assert.deepEqual(await generateDiaryDraft(
-    parseDiaryRequest(request, now),
-    async () => draft,
-    async () => { throw new Error("News offline"); },
-  ), draft);
+test("leaves the news out when there is none or it has no source", async () => {
+  assert.equal(await newsPart(newsAnswer("NONE", [["a.com", "https://a.com"]])), "");
+  assert.equal(await newsPart(newsAnswer("Something Gemini made up.")), "");
+  assert.equal(await newsPart({}), "");
+});
+
+test("skips the search without news interests, and survives a failed one", async () => {
+  const failing = async () => { throw new Error("News offline"); };
+  const write = async () => draft;
+  const quiet = parseDiaryRequest({ ...request, newsTopics: [] }, now);
+  assert.deepEqual(await generateDiaryDraft(quiet, write, () => assert.fail("No topics")), draft);
+  assert.deepEqual(await generateDiaryDraft(parseDiaryRequest(request, now), write, failing), draft);
 });
 
 test("rejects unsigned or invalid requests before calling paid services", async () => {

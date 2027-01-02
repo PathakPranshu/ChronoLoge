@@ -47,6 +47,9 @@ import workmanager_apple
         }
       }
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ChronoLogeScreenLock") {
+      lockWithPhone(registrar.messenger())
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ChronoLogeTripMotion") {
       let channel = FlutterMethodChannel(name: "chronologe/trip_motion", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { [weak self] call, result in
@@ -60,6 +63,16 @@ import workmanager_apple
         default: result(FlutterMethodNotImplemented)
         }
       }
+    }
+  }
+
+  // Tells the app lock when the phone locks.
+  private func lockWithPhone(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "chronologe/screen_lock", binaryMessenger: messenger)
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main
+    ) { _ in
+      channel.invokeMethod("locked", arguments: nil)
     }
   }
 

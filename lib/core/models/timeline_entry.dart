@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:latlong2/latlong.dart';
 
 import '../services/neighbourhood.dart';
+import '../services/trip_transport.dart';
 import 'timeline_item.dart';
 
 /// One card on a day's timeline: a single item, or a stay that collects the
@@ -75,12 +78,15 @@ final class StayEntry extends TimelineEntry {
 /// moving, shown as one card with the route. [from] (the departure) and [to]
 /// (the arrival) keep their own cards and only add the route's two ends.
 final class TripEntry extends TimelineEntry {
-  const TripEntry({required this.items, this.from, this.to});
+  const TripEntry({required this.items, this.from, this.to, this.transport});
 
   @override
   final List<TimelineItem> items;
   final TimelineItem? from;
   final TimelineItem? to;
+
+  /// How the user travelled, known once they arrive.
+  final TripTransport? transport;
 
   @override
   Neighbourhood? get neighbourhood => null;
@@ -112,6 +118,8 @@ final class TripEntry extends TimelineEntry {
     ?to?.position,
   ];
 
+  /// The distance measured on the whole trip. While travelling, or when a
+  /// note splits the trip, the line on the map, which cuts corners.
   double get metres {
     var total = 0.0;
     for (var i = 1; i < route.length; i++) {
@@ -121,7 +129,8 @@ final class TripEntry extends TimelineEntry {
         route[i],
       );
     }
-    return total;
+    final measured = from == null ? 0.0 : to?.tripMetres ?? 0;
+    return math.max(total, measured);
   }
 }
 
@@ -215,14 +224,16 @@ List<TimelineEntry> _joinTrips(List<TimelineEntry> entries) {
   var trip = <TimelineEntry>[];
   var after = <TimelineEntry>[]; // stay updates since the last move
 
-  void flush(TimelineEntry? next) {
+  // Ends the trip so far, before the entry at [index].
+  void flush(int index) {
     final from = _departure(joined.lastOrNull);
     if (trip.where(_isMove).length >= (from == null ? 2 : 1)) {
       joined.add(
         TripEntry(
           items: [for (final entry in trip) ...entry.items],
           from: from,
-          to: _arrival(next),
+          to: _arrival(entries.elementAtOrNull(index)),
+          transport: _nextArrival(entries.skip(index))?.transport,
         ),
       );
     } else {
@@ -233,7 +244,7 @@ List<TimelineEntry> _joinTrips(List<TimelineEntry> entries) {
     after = [];
   }
 
-  for (final entry in entries) {
+  for (final (index, entry) in entries.indexed) {
     if (_isMove(entry)) {
       trip
         ..addAll(after)
@@ -243,12 +254,22 @@ List<TimelineEntry> _joinTrips(List<TimelineEntry> entries) {
         _isStayOnly(entry)) {
       after.add(entry);
     } else {
-      flush(entry);
+      flush(index);
       joined.add(entry);
     }
   }
-  flush(null);
+  flush(entries.length);
   return joined;
+}
+
+// The arrival that ends the trip. A note written on the way splits the trip
+// into two cards but doesn't end it.
+TimelineItem? _nextArrival(Iterable<TimelineEntry> following) {
+  for (final entry in following) {
+    if (_departure(entry) != null) return null;
+    if (_arrival(entry) case final arrival?) return arrival;
+  }
+  return null;
 }
 
 TimelineItem? _departure(TimelineEntry? entry) => switch (entry) {

@@ -8,18 +8,14 @@ import '../../../core/services/trip_transport.dart';
 import '../../../core/themes/app_tokens.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/day_route_map.dart';
+import '../../settings/viewmodels/settings_view_model.dart';
 
 /// A trip in detail: the route with slow stretches marked, the distance,
 /// time and speeds, how the traffic was (when driving) and the weather.
 class TripReportPage extends ConsumerStatefulWidget {
-  const TripReportPage({
-    required this.trip,
-    required this.use24Hour,
-    super.key,
-  });
+  const TripReportPage({required this.trip, super.key});
 
   final TripEntry trip;
-  final bool use24Hour;
 
   @override
   ConsumerState<TripReportPage> createState() => _TripReportPageState();
@@ -40,24 +36,29 @@ class _TripReportPageState extends ConsumerState<TripReportPage> {
           end: _end,
           from: widget.trip.from?.position,
           to: widget.trip.to?.position,
-          fallbackMetres: widget.trip.metres,
+          routeMetres: widget.trip.metres,
         ),
       );
 
   @override
   Widget build(BuildContext context) {
     final trip = widget.trip;
-    final transport = trip.to?.transport;
+    final transport = trip.transport;
     final theme = Theme.of(context);
     final from = (trip.from ?? trip.items.first).locationLabel;
     final to = (trip.to ?? trip.items.last).locationLabel;
-    String clock(DateTime time) =>
-        formatClockTime(time, use24Hour: widget.use24Hour);
+    final use24Hour = ref.watch(use24HourProvider);
+    final useMiles = ref.watch(useMilesProvider);
+    String clock(DateTime time) => formatClockTime(time, use24Hour: use24Hour);
+    String speed(double kmh) => formatSpeed(kmh, useMiles: useMiles);
     return Scaffold(
       appBar: AppBar(title: Text('${transport?.label ?? 'Trip'} report')),
       body: FutureBuilder(
         future: _report,
         builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(child: Text('This trip could not be loaded.'));
+          }
           final report = snapshot.data;
           if (report == null) {
             return const Center(child: CircularProgressIndicator());
@@ -89,7 +90,7 @@ class _TripReportPageState extends ConsumerState<TripReportPage> {
                 Padding(
                   padding: const EdgeInsets.only(top: AppSpacing.xs),
                   child: Text(
-                    'Red parts of the line are below ${slowKmh.round()} km/h.',
+                    'Red parts of the line are below ${speed(slowKmh)}.',
                     style: theme.textTheme.bodySmall,
                   ),
                 ),
@@ -105,18 +106,18 @@ class _TripReportPageState extends ConsumerState<TripReportPage> {
                   _Stat(
                     Icons.straighten_rounded,
                     'Distance',
-                    '${(report.metres / 1000).toStringAsFixed(1)} km',
+                    formatDistance(report.metres, useMiles: useMiles),
                   ),
                   _Stat(Icons.timer_outlined, 'Time', _duration(report.time)),
                   _Stat(
                     Icons.speed_rounded,
                     'Average speed',
-                    '${report.averageKmh.round()} km/h',
+                    speed(report.averageKmh),
                   ),
                   _Stat(
                     Icons.trending_up_rounded,
                     'Top speed',
-                    report.topKmh > 0 ? '${report.topKmh.round()} km/h' : '–',
+                    report.topKmh > 0 ? speed(report.topKmh) : '–',
                   ),
                 ],
               ),
@@ -125,7 +126,7 @@ class _TripReportPageState extends ConsumerState<TripReportPage> {
                 _Section(
                   icon: Icons.traffic_rounded,
                   title: 'Traffic',
-                  lines: [_traffic(report)],
+                  lines: [_traffic(report, speed(slowKmh))],
                 ),
               ],
               const SizedBox(height: AppSpacing.md),
@@ -150,12 +151,11 @@ class _TripReportPageState extends ConsumerState<TripReportPage> {
     );
   }
 
-  String _traffic(TripReport report) {
+  String _traffic(TripReport report, String slowSpeed) {
     if (report.stretches.isEmpty) return 'Not enough GPS readings to tell.';
     final slow = _duration(report.slow);
     if (report.heavyTraffic) {
-      return 'Heavy traffic: about $slow of the trip was below '
-          '${slowKmh.round()} km/h.';
+      return 'Heavy traffic: about $slow of the trip was below $slowSpeed.';
     }
     if (report.slow >= const Duration(minutes: 1)) {
       return 'Mostly clear roads, with about $slow at a crawl '

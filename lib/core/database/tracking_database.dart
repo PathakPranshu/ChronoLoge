@@ -8,7 +8,7 @@ import 'database_constants.dart';
 typedef TrackingRow = Map<String, Object?>;
 
 /// The SQL used by location tracking: raw points, places, visits, trips,
-/// weather readings and the photo prompts for new places.
+/// weather readings and the photo prompts.
 class TrackingDatabase {
   const TrackingDatabase(this._appDatabase);
 
@@ -62,6 +62,15 @@ class TrackingDatabase {
       whereArgs: [_time(from), _time(to)],
       orderBy: LocationSamplesTable.recordedAt,
     );
+  }
+
+  Future<TrackingRow?> getLatestLocationSample() async {
+    final rows = await (await _db).query(
+      LocationSamplesTable.name,
+      orderBy: '${LocationSamplesTable.recordedAt} DESC',
+      limit: 1,
+    );
+    return rows.firstOrNull;
   }
 
   Future<void> deleteLocationSamplesBefore(DateTime cutoff) async {
@@ -356,19 +365,12 @@ class TrackingDatabase {
     orderBy: '${TripsTable.startedAt} DESC',
   );
 
-  Future<void> addTripDistance(int tripId, double metres) async {
-    await (await _db).rawUpdate(
-      'UPDATE ${TripsTable.name} SET ${TripsTable.distanceMetres} = ${TripsTable.distanceMetres} + ? '
-      'WHERE ${TripsTable.id} = ?',
-      [metres, tripId],
-    );
-  }
-
   Future<void> endTrip(
     int tripId, {
     required DateTime endedAt,
     required int endVisitId,
     required String transportMode,
+    required double distanceMetres,
   }) async {
     await (await _db).update(
       TripsTable.name,
@@ -376,6 +378,7 @@ class TrackingDatabase {
         TripsTable.endedAt: _time(endedAt),
         TripsTable.endVisitId: endVisitId,
         TripsTable.transportMode: transportMode,
+        TripsTable.distanceMetres: distanceMetres,
       },
       where: '${TripsTable.id} = ?',
       whereArgs: [tripId],
@@ -411,37 +414,53 @@ class TrackingDatabase {
     orderBy: '${WeatherSnapshotsTable.retrievedAt} DESC',
   );
 
-  // ---- Photo prompts for a first visit ----
+  // ---- Photo prompts ----
 
-  /// Returns 0 when this visit already had a prompt.
-  Future<int> addMemoryPrompt({
-    required int visitId,
-    required int timelineItemId,
-    required DateTime createdAt,
-  }) async {
-    return (await _db).insert(MemoryPromptsTable.name, {
-      MemoryPromptsTable.visitId: visitId,
-      MemoryPromptsTable.timelineItemId: timelineItemId,
-      MemoryPromptsTable.createdAt: _time(createdAt),
-    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  /// What decides whether to ask for a photo of a visit: its card and place,
+  /// the visit before it, and the prompts shown since [today] began. Null when
+  /// it was asked about already or the user has added a photo since arriving.
+  Future<TrackingRow?> getPhotoPromptInfo(int visitId, DateTime today) async {
+    final rows = await (await _db).rawQuery(
+      '''
+      SELECT card.id AS card_id, card.entry_date, visit.arrived_at,
+        place.is_user_named, place.neighbourhood,
+        (SELECT MAX(COALESCE(earlier.departed_at, earlier.arrived_at))
+          FROM ${VisitsTable.name} earlier
+          WHERE earlier.place_id = visit.place_id AND earlier.id <> visit.id
+        ) AS last_visit,
+        (SELECT MAX(created_at) FROM ${MemoryPromptsTable.name}) AS last_asked,
+        (SELECT COUNT(*) FROM ${MemoryPromptsTable.name}
+          WHERE created_at >= ?) AS asked_today
+      FROM ${VisitsTable.name} visit
+      JOIN ${PlacesTable.name} place ON place.id = visit.place_id
+      JOIN ${DiaryTimelineItemsTable.name} card ON card.visit_id = visit.id
+        AND card.event_type IN ('arrival', 'new_place')
+      WHERE visit.id = ?
+        AND NOT EXISTS (SELECT 1 FROM ${MemoryPromptsTable.name} prompt
+          WHERE prompt.visit_id = visit.id)
+        AND NOT EXISTS (SELECT 1 FROM ${DiaryMediaTable.name} media
+          JOIN ${DiaryTimelineItemsTable.name} item
+            ON item.id = media.timeline_item_id
+          WHERE media.media_type = '${DiaryMediaTable.imageType}'
+            AND item.occurred_at >= visit.arrived_at)
+      LIMIT 1
+      ''',
+      [_time(DateTime(today.year, today.month, today.day)), visitId],
+    );
+    return rows.firstOrNull;
   }
 
-  Future<void> updateMemoryPromptStatus(
-    int promptId, {
-    required String status,
-    DateTime? shownAt,
-    DateTime? respondedAt,
+  Future<void> addPhotoPrompt({
+    required int visitId,
+    required int timelineItemId,
+    required DateTime shownAt,
   }) async {
-    await (await _db).update(
-      MemoryPromptsTable.name,
-      {
-        MemoryPromptsTable.status: status,
-        if (shownAt != null) MemoryPromptsTable.shownAt: _time(shownAt),
-        if (respondedAt != null)
-          MemoryPromptsTable.respondedAt: _time(respondedAt),
-      },
-      where: '${MemoryPromptsTable.id} = ?',
-      whereArgs: [promptId],
-    );
+    await (await _db).insert(MemoryPromptsTable.name, {
+      MemoryPromptsTable.visitId: visitId,
+      MemoryPromptsTable.timelineItemId: timelineItemId,
+      MemoryPromptsTable.createdAt: _time(shownAt),
+      MemoryPromptsTable.shownAt: _time(shownAt),
+      MemoryPromptsTable.status: 'shown',
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 }

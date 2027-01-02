@@ -14,14 +14,23 @@ enum DatabaseOwner { app, worker }
 
 final _answering = <DatabaseOwner, ReceivePort>{};
 
+/// What the app does when the worker skips a run because the app is alive:
+/// write the finished day's summary. The app can be alive for days with its
+/// screen closed, so it can't wait for the user to open it.
+Future<void> Function()? onWorkerSkipped;
+
 String _name(DatabaseOwner owner) => 'chronologe_${owner.name}';
 
 /// Registers this isolate as [owner] and answers [isRunning] while it lives.
 void claimDatabase(DatabaseOwner owner) {
   _answering.remove(owner)?.close();
   final port = ReceivePort()
-    ..listen((message) {
+    ..listen((message) async {
       if (message is SendPort) message.send(true);
+      if (message case (workerSkipped: final SendPort done)) {
+        await onWorkerSkipped?.call();
+        done.send(true);
+      }
     });
   _answering[owner] = port;
   IsolateNameServer.removePortNameMapping(_name(owner));
@@ -48,6 +57,21 @@ Future<bool> isRunning(DatabaseOwner owner) async {
     return false;
   } finally {
     reply.close();
+  }
+}
+
+/// Tells the app that the worker skipped its run, and waits for what the app
+/// does about it: Android may cut the network off once the worker returns.
+Future<void> reportWorkerSkipped() async {
+  final app = IsolateNameServer.lookupPortByName(_name(DatabaseOwner.app));
+  final done = ReceivePort();
+  try {
+    app?.send((workerSkipped: done.sendPort));
+    await done.first.timeout(const Duration(minutes: 1));
+  } on TimeoutException {
+    // The app goes on by itself, or tries again next hour.
+  } finally {
+    done.close();
   }
 }
 

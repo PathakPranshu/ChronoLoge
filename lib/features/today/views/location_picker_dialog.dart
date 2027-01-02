@@ -190,8 +190,8 @@ class _LocationPickerDialogState extends ConsumerState<_LocationPickerDialog> {
               ),
             ],
             const SizedBox(height: AppSpacing.sm),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 320),
+            // Takes the room the keyboard leaves and scrolls inside it.
+            Flexible(
               child: ListView(
                 shrinkWrap: true,
                 children: [

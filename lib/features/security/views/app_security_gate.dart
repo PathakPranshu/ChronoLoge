@@ -1,12 +1,18 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../notifications/viewmodels/notification_view_model.dart';
 import '../app_lock_providers.dart';
 import 'pin_setup_page.dart';
 import 'unlock_page.dart';
 import '../../../core/themes/app_tokens.dart';
 
 /// Places PIN and biometric security between Firebase login and the diary UI.
+///
+/// Once the diary is open, locking covers it instead of closing it, so a note
+/// being written is still there after unlocking. Each account gets its own
+/// gate (see AuthenticationGate).
 class AppSecurityGate extends ConsumerStatefulWidget {
   const AppSecurityGate({
     required this.userId,
@@ -27,6 +33,39 @@ class AppSecurityGate extends ConsumerStatefulWidget {
 
 class _AppSecurityGateState extends ConsumerState<AppSecurityGate> {
   late Future<bool> _hasPin = _loadPin();
+  late final AppLifecycleListener _lifecycle;
+  bool _screenWasClosed = false;
+  bool _opened = false;
+
+  // The lock screen, and an empty page under it that catches Back.
+  OverlayEntry? _lockScreen;
+  Route<void>? _backStop;
+
+  // On Android the app goes on tracking after its screen is closed (Back, or
+  // swiped away), so opening it again is not a fresh start: lock it here, and
+  // look up which notification opened it.
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onDetach: () {
+        _screenWasClosed = true;
+        ref.read(appLockSessionProvider.notifier).lock();
+      },
+      onResume: () {
+        if (!_screenWasClosed) return;
+        _screenWasClosed = false;
+        ref.read(notificationServiceProvider).readLaunchNotification();
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _hideLockScreen();
+    super.dispose();
+  }
 
   Future<bool> _loadPin() {
     return ref.read(appLockServiceProvider).hasPin(widget.userId);
@@ -38,17 +77,52 @@ class _AppSecurityGateState extends ConsumerState<AppSecurityGate> {
     ref.read(appLockSessionProvider.notifier).unlock();
   }
 
-  @override
-  void didUpdateWidget(covariant AppSecurityGate oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.userId == widget.userId) return;
-    ref.read(appLockSessionProvider.notifier).lock();
-    _hasPin = _loadPin();
+  // An overlay entry stays above every page and dialog, also ones that open
+  // or close while the app is locked.
+  void _showLockScreen() {
+    if (!_opened || _lockScreen != null) return;
+    FocusManager.instance.primaryFocus?.unfocus(); // Hides the keyboard.
+    final navigator = Navigator.of(context);
+    navigator.push(
+      _backStop = PageRouteBuilder<void>(
+        transitionDuration: Duration.zero,
+        pageBuilder: (_, _, _) => PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) SystemNavigator.pop(); // Leaves the app.
+          },
+          child: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    navigator.overlay!.insert(
+      _lockScreen = OverlayEntry(opaque: true, builder: (_) => _unlockPage()),
+    );
   }
+
+  void _hideLockScreen() {
+    _lockScreen?.remove();
+    _lockScreen = null;
+    final backStop = _backStop;
+    _backStop = null;
+    if (backStop?.isActive ?? false) backStop!.navigator!.removeRoute(backStop);
+  }
+
+  Widget _unlockPage() => UnlockPage(
+    userId: widget.userId,
+    displayName: widget.displayName,
+    onSignOut: widget.onSignOut,
+    onUnlocked: ref.read(appLockSessionProvider.notifier).unlock,
+  );
 
   @override
   Widget build(BuildContext context) {
-    if (ref.watch(appLockSessionProvider)) return widget.child;
+    ref.listen(
+      appLockSessionProvider,
+      (_, unlocked) => unlocked ? _hideLockScreen() : _showLockScreen(),
+    );
+    if (ref.watch(appLockSessionProvider)) _opened = true;
+    if (_opened) return widget.child;
 
     return FutureBuilder<bool>(
       future: _hasPin,
@@ -99,12 +173,7 @@ class _AppSecurityGateState extends ConsumerState<AppSecurityGate> {
           );
         }
 
-        return UnlockPage(
-          userId: widget.userId,
-          displayName: widget.displayName,
-          onSignOut: widget.onSignOut,
-          onUnlocked: ref.read(appLockSessionProvider.notifier).unlock,
-        );
+        return _unlockPage();
       },
     );
   }

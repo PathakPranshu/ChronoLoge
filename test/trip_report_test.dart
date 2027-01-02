@@ -77,12 +77,22 @@ void main() {
     expect(report.metres, closeTo(500, 5));
   });
 
-  test('falls back to the trip distance once readings are gone', () {
+  test('a flight without readings is as long as its line on the map', () {
+    final report = TripReport.fromSamples(
+      [_sample(0, 0), _sample(2, 1), _sample(52, 270), _sample(55, 271)],
+      start: _start,
+      end: _start.add(const Duration(minutes: 55)),
+      routeMetres: 268000,
+    );
+    expect(report.metres, 268000);
+  });
+
+  test('uses the route on the map once readings are gone', () {
     final report = TripReport.fromSamples(
       const [],
       start: _start,
       end: _start.add(const Duration(minutes: 30)),
-      fallbackMetres: 15000,
+      routeMetres: 15000,
     );
     expect(report.metres, 15000);
     expect(report.averageKmh, closeTo(30, .1));

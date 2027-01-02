@@ -5,6 +5,7 @@ import '../../../core/database/diary_database.dart';
 import '../../../core/services/diagnostic_log_service.dart';
 import '../../../core/utils/file_helpers.dart';
 import '../../search/viewmodels/search_view_model.dart';
+import '../../today/viewmodels/today_view_model.dart';
 import 'entries_view_model.dart';
 
 final trashViewModelProvider =
@@ -37,6 +38,7 @@ class TrashViewModel extends AsyncNotifier<List<DiaryEntryMap>> {
   // Moves an entry out of Trash and back into the main diary.
   Future<void> restore(String date) async {
     await ref.read(diaryDatabaseProvider).restoreEntry(date);
+    refreshTodayFor(ref, date);
     _refreshDiaryPages();
     await _reload();
   }

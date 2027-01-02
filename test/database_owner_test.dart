@@ -32,4 +32,17 @@ void main() {
     await waitForWorker();
     expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
   });
+
+  test('a skipped worker waits while the app does its job', () async {
+    claimDatabase(DatabaseOwner.app);
+    addTearDown(() => releaseDatabase(DatabaseOwner.app));
+    var finished = false;
+    onWorkerSkipped = () async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      finished = true;
+    };
+    addTearDown(() => onWorkerSkipped = null);
+    await reportWorkerSkipped();
+    expect(finished, isTrue);
+  });
 }

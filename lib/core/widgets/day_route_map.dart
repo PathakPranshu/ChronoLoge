@@ -462,80 +462,90 @@ class TripRouteMap extends StatelessWidget {
       borderRadius: BorderRadius.circular(14),
       child: SizedBox(
         height: height,
-        child: FlutterMap(
-          // A new map when the trip grows, so it fits the whole route again.
-          key: ValueKey(Object.hashAll(route)),
-          options: MapOptions(
-            initialCenter: route.first,
-            initialZoom: 15,
-            initialCameraFit: route.length > 1
-                ? CameraFit.coordinates(
-                    coordinates: route,
-                    padding: const EdgeInsets.all(28),
-                    maxZoom: 16,
-                  )
-                : null,
-            // On the timeline it's a still picture, so it doesn't fight the
-            // scrolling.
-            interactionOptions: InteractionOptions(
-              flags: interactive
-                  ? InteractiveFlag.all & ~InteractiveFlag.rotate
-                  : InteractiveFlag.none,
-            ),
-          ),
+        child: Stack(
           children: [
-            const RouteBackdrop(),
-            TileLayer(
-              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-              userAgentPackageName: 'com.example.chronologe',
-              maxNativeZoom: 19,
-            ),
-            if (stretches.isNotEmpty)
-              PolylineLayer(
-                polylines: [
-                  for (final stretch in stretches)
-                    Polyline(
-                      points: [stretch.from, stretch.to],
-                      color: stretch.kmh < slowKmh
-                          ? colors.error
-                          : colors.primary,
-                      strokeWidth: 4.5,
+            // On the timeline it's a still picture: a tap opens the trip's card
+            // and a swipe scrolls the list, as if the map wasn't there.
+            IgnorePointer(
+              ignoring: !interactive,
+              child: FlutterMap(
+                // A new map when the trip grows, so it fits the whole route again.
+                key: ValueKey(Object.hashAll(route)),
+                options: MapOptions(
+                  initialCenter: route.first,
+                  initialZoom: 15,
+                  initialCameraFit: route.length > 1
+                      ? CameraFit.coordinates(
+                          coordinates: route,
+                          padding: const EdgeInsets.all(28),
+                          maxZoom: 16,
+                        )
+                      : null,
+                  interactionOptions: const InteractionOptions(
+                    flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                  ),
+                ),
+                children: [
+                  const RouteBackdrop(),
+                  TileLayer(
+                    urlTemplate:
+                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                    userAgentPackageName: 'com.example.chronologe',
+                    maxNativeZoom: 19,
+                  ),
+                  if (stretches.isNotEmpty)
+                    PolylineLayer(
+                      polylines: [
+                        for (final stretch in stretches)
+                          Polyline(
+                            points: [stretch.from, stretch.to],
+                            color: stretch.kmh < slowKmh
+                                ? colors.error
+                                : colors.primary,
+                            strokeWidth: 4.5,
+                          ),
+                      ],
+                    )
+                  else if (route.length > 1)
+                    PolylineLayer(
+                      polylines: [
+                        Polyline(
+                          points: route,
+                          color: colors.primary,
+                          strokeWidth: 3.5,
+                        ),
+                      ],
                     ),
-                ],
-              )
-            else if (route.length > 1)
-              PolylineLayer(
-                polylines: [
-                  Polyline(
-                    points: route,
-                    color: colors.primary,
-                    strokeWidth: 3.5,
+                  MarkerLayer(
+                    markers: [
+                      if (trip.from?.position case final start?)
+                        end(start, filled: false),
+                      // Numbers match the list below; past 9 they overlap, so
+                      // the places become small dots.
+                      for (final (index, point) in listed.indexed)
+                        Marker(
+                          point: point.position!,
+                          width: few ? 24 : 9,
+                          height: few ? 24 : 9,
+                          child: few
+                              ? _PointNumber(
+                                  index + 1,
+                                  selected: true,
+                                  size: 24,
+                                )
+                              : DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: colors.primary,
+                                  ),
+                                ),
+                        ),
+                      if (trip.to?.position case final finish?)
+                        end(finish, filled: true),
+                    ],
                   ),
                 ],
               ),
-            MarkerLayer(
-              markers: [
-                if (trip.from?.position case final start?)
-                  end(start, filled: false),
-                // Numbers match the list below; past 9 they overlap, so
-                // the places become small dots.
-                for (final (index, point) in listed.indexed)
-                  Marker(
-                    point: point.position!,
-                    width: few ? 24 : 9,
-                    height: few ? 24 : 9,
-                    child: few
-                        ? _PointNumber(index + 1, selected: true, size: 24)
-                        : DecoratedBox(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: colors.primary,
-                            ),
-                          ),
-                  ),
-                if (trip.to?.position case final finish?)
-                  end(finish, filled: true),
-              ],
             ),
             const MapCredit(),
           ],
@@ -579,32 +589,42 @@ class _PointNumber extends StatelessWidget {
 }
 
 /// The credit OpenStreetMap's tiles need, as an "i" button in the corner
-/// like the Google Maps photo credits. Tapping it shows the credit, which
-/// links to their copyright page. Goes in a FlutterMap's children.
+/// like the Google Maps photo credits. Tapping it shows the credit and a
+/// link to their copyright page.
 class MapCredit extends StatelessWidget {
   const MapCredit({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return RichAttributionWidget(
-      showFlutterMapAttribution: false,
-      popupBackgroundColor: Theme.of(context).colorScheme.surface,
-      openButton: (context, open) => IconButton(
+    return Align(
+      alignment: Alignment.bottomRight,
+      child: IconButton(
         tooltip: 'Map credits',
-        onPressed: open,
+        onPressed: () => showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Map credits'),
+            content: const Text('Map data © OpenStreetMap contributors'),
+            actions: [
+              TextButton(
+                onPressed: () => launchUrl(
+                  Uri.parse('https://www.openstreetmap.org/copyright'),
+                ),
+                child: const Text('Learn more'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close'),
+              ),
+            ],
+          ),
+        ),
         icon: const CircleAvatar(
           radius: 13,
           backgroundColor: Colors.black54,
           child: Icon(Icons.info_outline, size: 16, color: Colors.white),
         ),
       ),
-      attributions: [
-        TextSourceAttribution(
-          'OpenStreetMap contributors',
-          onTap: () =>
-              launchUrl(Uri.parse('https://www.openstreetmap.org/copyright')),
-        ),
-      ],
     );
   }
 }

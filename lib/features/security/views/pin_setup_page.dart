@@ -26,6 +26,7 @@ class PinSetupPage extends ConsumerStatefulWidget {
 }
 
 class _PinSetupPageState extends ConsumerState<PinSetupPage> {
+  // The PIN is typed twice: once to choose it, then once to confirm it.
   String _firstPin = '';
   String _input = '';
   bool _confirming = false;
@@ -63,6 +64,7 @@ class _PinSetupPageState extends ConsumerState<PinSetupPage> {
     if (_input.length != 4) return;
 
     if (!_confirming) {
+      // A short pause, so the fourth dot is seen before the next step.
       final createdPin = _input;
       Future<void>.delayed(const Duration(milliseconds: 180), () {
         if (!mounted) return;

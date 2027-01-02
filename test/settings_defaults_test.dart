@@ -11,7 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 class _SettingsStore extends Fake implements SettingsDatabase {
   final values = <String, String>{};
   @override
-  Future<String?> getSetting(String key) async => values[key];
+  Future<Map<String, String>> getAllSettings() async => {...values};
   @override
   Future<void> setSetting(String key, String value) async {
     values[key] = value;

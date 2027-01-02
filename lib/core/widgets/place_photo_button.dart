@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../features/settings/viewmodels/settings_view_model.dart';
 import '../services/place_photo_service.dart';
 import '../themes/app_tokens.dart';
+import 'messages.dart';
 
 // The card's photo from the phone, or one Google lookup the first time ever,
 // which is then saved; kept in memory for the session as well. Shared by the
@@ -224,9 +225,6 @@ class _PhotoCreditsDialogState extends State<_PhotoCreditsDialog> {
     } catch (_) {
       // The app handles unavailable external handlers below.
     }
-    if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Could not open this link.')));
+    if (mounted) showMessage(context, 'Could not open this link.');
   }
 }

@@ -115,11 +115,11 @@ class NotificationViewModel extends AsyncNotifier<NotificationState> {
     await _applyDailyReminder();
   }
 
-  // Saves whether newly visited places may trigger memory prompts.
-  Future<void> setNewPlacePromptsEnabled(bool enabled) {
+  // Saves whether stops somewhere new may ask for a photo.
+  Future<void> setPhotoPromptsEnabled(bool enabled) {
     return ref
         .read(settingsViewModelProvider.notifier)
-        .setNewPlacePromptsEnabled(enabled);
+        .setPhotoPromptsEnabled(enabled);
   }
 
   Future<void> _applyDailyReminder() async {

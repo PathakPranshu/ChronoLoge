@@ -4,10 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/services/automatic_diary_summary_service.dart';
 import '../../../core/utils/display_helpers.dart';
 import '../../../core/widgets/confirmation_dialog.dart';
-import '../../../core/widgets/encrypted_media_image.dart';
 import '../../../core/widgets/journal_editor.dart';
-import '../../../core/widgets/mood_picker.dart';
-import '../../../core/widgets/voice_memo_player.dart';
+import '../../../core/widgets/journal_toolbar.dart';
+import '../../../core/widgets/messages.dart';
 import '../../today/views/voice_memo_dialog.dart';
 import '../../today/viewmodels/today_view_model.dart';
 import '../viewmodels/diary_entry_view_model.dart';
@@ -31,6 +30,8 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
   final TextEditingController _titleController = TextEditingController();
   final _textController = JournalController();
   bool _initializedControllers = false;
+  (String, String, String, int)? _savedContent;
+  bool _touched = false;
   bool _isGeneratingSummary = false;
 
   String get _dateKey => formatDateKey(widget.date);
@@ -51,8 +52,51 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
   Widget build(BuildContext context) {
     super.build(context);
     final entry = ref.watch(diaryEntryViewModelProvider(_dateKey));
-    final entryValue = entry.value;
+    return PopScope(
+      canPop: !_touched,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: _buildPage(entry),
+    );
+  }
 
+  DiaryEntryViewModel get _model =>
+      ref.read(diaryEntryViewModelProvider(_dateKey).notifier);
+
+  // From the first edit (or tap in the text) on, going back is checked.
+  void _markTouched() {
+    if (!_touched) setState(() => _touched = true);
+  }
+
+  // Everything the user can change here, to tell whether they did.
+  (String, String, String, int) _content(DiaryEntryState entry) => (
+    _titleController.text,
+    _textController.json,
+    entry.mood,
+    entry.imageLocations.length + entry.voiceMemoLocations.length,
+  );
+
+  // Going back asks first when something would be lost.
+  Future<void> _leave() async {
+    final entry = ref.read(diaryEntryViewModelProvider(_dateKey)).value;
+    if (entry != null &&
+        _content(entry) != _savedContent &&
+        !await showConfirmationDialog(
+          context,
+          title: 'Discard changes?',
+          message: 'What you changed in this entry hasn’t been saved.',
+          confirmLabel: 'Discard',
+          icon: Icons.edit_off_outlined,
+          isDestructive: true,
+        )) {
+      return;
+    }
+    if (mounted) Navigator.pop(context);
+  }
+
+  Widget _buildPage(AsyncValue<DiaryEntryState> entry) {
+    final entryValue = entry.value;
     return Scaffold(
       appBar: widget.embedded
           ? null
@@ -67,7 +111,7 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
         top: false,
         child: entry.when(
           loading: () => const Center(child: CircularProgressIndicator()),
-          error: (error, stackTrace) => _EntryError(
+          error: (error, stackTrace) => RetryView(
             onRetry: () =>
                 ref.invalidate(diaryEntryViewModelProvider(_dateKey)),
           ),
@@ -76,6 +120,9 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
               _titleController.text = entry.title;
               _textController.load(entry.text, entry.richText);
               _initializedControllers = true;
+              _savedContent = _content(entry);
+              _titleController.addListener(_markTouched);
+              _textController.addListener(_markTouched);
             }
             return _EntryEditor(
               entry: entry,
@@ -83,11 +130,12 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
               textController: _textController,
               onGenerateSummary: widget.embedded ? _generateSummary : null,
               isGeneratingSummary: _isGeneratingSummary,
-              onMoodSelected: (mood) => ref
-                  .read(diaryEntryViewModelProvider(_dateKey).notifier)
-                  .setMood(mood),
+              onMoodSelected: (mood) {
+                _markTouched();
+                _model.setMood(mood);
+              },
               onPickImages: _pickImages,
-              onRecordVoiceMemo: () => _recordVoiceMemo(entry),
+              onRecordVoiceMemo: _recordVoiceMemo,
             );
           },
         ),
@@ -96,11 +144,12 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
           ? null
           : SafeArea(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(
+                padding: EdgeInsets.fromLTRB(
                   AppSpacing.xl,
                   AppSpacing.sm,
                   AppSpacing.xl,
-                  AppSpacing.md,
+                  // Keeps Save above the keyboard.
+                  AppSpacing.md + MediaQuery.viewInsetsOf(context).bottom,
                 ),
                 child: FilledButton(
                   onPressed:
@@ -135,85 +184,57 @@ class _DiaryEntryPageState extends ConsumerState<DiaryEntryPage>
     setState(() => _isGeneratingSummary = true);
 
     try {
-      final draft = await ref
-          .read(diaryEntryViewModelProvider(_dateKey).notifier)
-          .generateSummary();
+      final draft = await _model.generateSummary();
       if (!mounted) return;
       if (draft == null) {
-        _showMessage('Add a timeline event before generating a summary.');
+        showMessage(
+          context,
+          'Add a timeline event before generating a summary.',
+        );
         return;
       }
       _titleController.text = draft.title;
       _textController.load(draft.summary, null);
     } on DiarySummaryRequestException catch (error) {
-      if (mounted) _showMessage(error.message);
+      if (mounted) showMessage(context, error.message);
     } catch (_) {
       if (mounted) {
-        _showMessage('Could not generate a summary. Please try again.');
+        showMessage(context, 'Could not generate a summary. Please try again.');
       }
     } finally {
       if (mounted) setState(() => _isGeneratingSummary = false);
     }
   }
 
-  void _showMessage(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
+  Future<void> _pickImages() => tryOrShow(context, () async {
+    _markTouched();
+    final paths = await _model.pickImages();
+    if (mounted) _textController.insertPhotos(paths);
+  }, 'Could not add those images.');
 
-  Future<void> _pickImages() async {
-    try {
-      final paths = await ref
-          .read(diaryEntryViewModelProvider(_dateKey).notifier)
-          .pickImages();
-      if (mounted) _textController.insertPhotos(paths);
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not add those images.')),
-      );
-    }
-  }
-
-  Future<void> _recordVoiceMemo(DiaryEntryState entry) async {
-    try {
-      final memoPath = await showVoiceMemoDialog(
-        context,
-        dateKey: entry.dateKey,
-      );
-      if (memoPath == null || !mounted) return;
-      await ref
-          .read(diaryEntryViewModelProvider(_dateKey).notifier)
-          .addVoiceMemoDraft(memoPath);
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not add that voice memo.')),
-      );
-    }
-  }
+  Future<void> _recordVoiceMemo() => tryOrShow(context, () async {
+    final memo = await showVoiceMemoDialog(context, dateKey: _dateKey);
+    if (memo == null || !mounted) return;
+    _markTouched();
+    await _model.addVoiceMemoDraft(memo);
+  }, 'Could not add that voice memo.');
 
   Future<void> _save() async {
     FocusManager.instance.primaryFocus?.unfocus();
-    try {
-      await ref
-          .read(diaryEntryViewModelProvider(_dateKey).notifier)
-          .save(
-            title: _titleController.text,
-            text: _textController.text,
-            richText: _textController.json,
-          );
-      if (!mounted) return;
-      if (_dateKey == formatDateKey(DateTime.now())) {
-        ref.invalidate(todayViewModelProvider);
-      }
-      Navigator.pop(context, true);
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not save this diary entry.')),
-      );
+    final saved = await tryOrShow(
+      context,
+      () => _model.save(
+        title: _titleController.text,
+        text: _textController.text,
+        richText: _textController.json,
+      ),
+      'Could not save this diary entry.',
+    );
+    if (!saved || !mounted) return;
+    if (_dateKey == formatDateKey(DateTime.now())) {
+      ref.invalidate(todayViewModelProvider);
     }
+    Navigator.pop(context, true);
   }
 }
 
@@ -240,9 +261,6 @@ class _EntryEditor extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-
     return ListView(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.xl,
@@ -273,7 +291,7 @@ class _EntryEditor extends StatelessWidget {
         ],
         TextField(
           controller: titleController,
-          style: theme.textTheme.headlineSmall,
+          style: Theme.of(context).textTheme.headlineSmall,
           readOnly: isGeneratingSummary,
           textCapitalization: TextCapitalization.sentences,
           decoration: journalTitleDecoration(context),
@@ -285,95 +303,20 @@ class _EntryEditor extends StatelessWidget {
           readOnly: isGeneratingSummary,
         ),
         const SizedBox(height: AppSpacing.xl),
-        Row(
-          children: [
-            MoodPicker(selectedMood: entry.mood, onSelected: onMoodSelected),
-            const SizedBox(width: AppSpacing.md),
-            IconButton.filledTonal(
-              tooltip: 'Record voice memo',
-              onPressed: entry.isAddingMedia ? null : onRecordVoiceMemo,
-              icon: Icon(Icons.mic_none_rounded, color: colors.primary),
-            ),
-            const SizedBox(width: AppSpacing.md),
-            IconButton.filledTonal(
-              tooltip: 'Add images',
-              onPressed:
-                  entry.isAddingMedia || entry.isSaving || isGeneratingSummary
-                  ? null
-                  : onPickImages,
-              icon: entry.isAddingMedia
-                  ? SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: colors.primary,
-                      ),
-                    )
-                  : Icon(
-                      Icons.add_photo_alternate_outlined,
-                      color: colors.primary,
-                    ),
-            ),
-          ],
+        JournalToolbar(
+          mood: entry.mood,
+          onMoodSelected: onMoodSelected,
+          onRecordVoiceMemo: entry.isAddingMedia ? null : onRecordVoiceMemo,
+          onPickImages: entry.isSaving || isGeneratingSummary
+              ? null
+              : onPickImages,
+          isAddingImages: entry.isAddingMedia,
         ),
-        if (entry.voiceMemoLocations.isNotEmpty) ...[
-          const SizedBox(height: AppSpacing.xxl),
-          Text('Voice memos', style: theme.textTheme.titleMedium),
-          const SizedBox(height: AppSpacing.sm),
-          for (
-            var index = 0;
-            index < entry.voiceMemoLocations.length;
-            index++
-          ) ...[
-            VoiceMemoPlayer(
-              audioLocation: entry.voiceMemoLocations[index],
-              memoNumber: index + 1,
-            ),
-            if (index != entry.voiceMemoLocations.length - 1)
-              const SizedBox(height: AppSpacing.sm),
-          ],
-        ],
-        if (entry.imageLocations.isNotEmpty) ...[
-          const SizedBox(height: AppSpacing.xxl),
-          Text('Photos', style: theme.textTheme.titleMedium),
-          const SizedBox(height: AppSpacing.md),
-          SizedBox(
-            height: 170,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: entry.imageLocations.length,
-              separatorBuilder: (context, index) =>
-                  const SizedBox(width: AppSpacing.md),
-              itemBuilder: (context, index) => ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: SizedBox(
-                  width: 250,
-                  child: EncryptedMediaImage(
-                    filePath: entry.imageLocations[index],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
+        JournalAttachments(
+          voiceMemos: entry.voiceMemoLocations,
+          images: entry.imageLocations,
+        ),
       ],
-    );
-  }
-}
-
-class _EntryError extends StatelessWidget {
-  const _EntryError({required this.onRetry});
-
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: FilledButton.tonalIcon(
-        onPressed: onRetry,
-        icon: const Icon(Icons.refresh_rounded),
-        label: const Text('Try again'),
-      ),
     );
   }
 }

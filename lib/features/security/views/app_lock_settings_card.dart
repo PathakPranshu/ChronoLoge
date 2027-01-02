@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../app_lock_providers.dart';
 import 'pin_setup_page.dart';
 import '../../../core/themes/app_tokens.dart';
+import '../../../core/widgets/messages.dart';
 
 /// Settings controls for changing the PIN, biometrics, and locking immediately.
 class AppLockSettingsCard extends ConsumerStatefulWidget {
@@ -69,14 +70,8 @@ class _AppLockSettingsCardState extends ConsumerState<AppLockSettingsCard> {
       _status = _loadStatus();
     });
     if (enabled && !shouldEnable) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Biometric unlock was not enabled.')),
-      );
+      showMessage(context, 'Biometric unlock was not enabled.');
     }
-  }
-
-  void _lockNow() {
-    ref.read(appLockSessionProvider.notifier).lock();
   }
 
   @override
@@ -119,8 +114,10 @@ class _AppLockSettingsCardState extends ConsumerState<AppLockSettingsCard> {
               child: ListTile(
                 leading: const Icon(Icons.lock_rounded),
                 title: const Text('Lock now'),
-                subtitle: const Text('Require your PIN or biometrics again'),
-                onTap: _lockNow,
+                subtitle: const Text(
+                  'The app also locks when your phone’s screen goes off',
+                ),
+                onTap: ref.read(appLockSessionProvider.notifier).lock,
               ),
             ),
           ],

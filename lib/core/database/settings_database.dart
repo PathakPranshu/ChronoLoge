@@ -25,26 +25,15 @@ class SettingsDatabase {
     return rows.single[SettingsTable.value]! as String;
   }
 
-  // Changes an existing setting without creating a missing setting.
-  Future<void> changeSetting(String settingName, String value) async {
-    _validateSettingName(settingName);
+  // Every saved setting by name, for loading them all at once.
+  Future<Map<String, String>> getAllSettings() async {
     final database = await _appDatabase.database;
-    await database.update(
-      SettingsTable.name,
-      {SettingsTable.value: value},
-      where: '${SettingsTable.setting} = ?',
-      whereArgs: [settingName],
-    );
-  }
-
-  // Adds a new setting and throws when the setting already exists.
-  Future<void> addSetting(String settingName, String value) async {
-    _validateSettingName(settingName);
-    final database = await _appDatabase.database;
-    await database.insert(SettingsTable.name, {
-      SettingsTable.setting: settingName,
-      SettingsTable.value: value,
-    }, conflictAlgorithm: ConflictAlgorithm.abort);
+    final rows = await database.query(SettingsTable.name);
+    return {
+      for (final row in rows)
+        row[SettingsTable.setting]! as String:
+            row[SettingsTable.value]! as String,
+    };
   }
 
   // Saves a setting whether or not it already exists.
@@ -69,38 +58,6 @@ class SettingsDatabase {
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await batch.commit(noResult: true);
-  }
-
-  // Returns true only for the caller that creates the missing setting.
-  Future<bool> addSettingIfAbsent(String settingName, String value) async {
-    _validateSettingName(settingName);
-    final database = await _appDatabase.database;
-    return database.transaction((transaction) async {
-      final existing = await transaction.query(
-        SettingsTable.name,
-        columns: [SettingsTable.setting],
-        where: '${SettingsTable.setting} = ?',
-        whereArgs: [settingName],
-        limit: 1,
-      );
-      if (existing.isNotEmpty) return false;
-      await transaction.insert(SettingsTable.name, {
-        SettingsTable.setting: settingName,
-        SettingsTable.value: value,
-      });
-      return true;
-    });
-  }
-
-  // Deletes a setting when it exists.
-  Future<void> deleteSetting(String settingName) async {
-    _validateSettingName(settingName);
-    final database = await _appDatabase.database;
-    await database.delete(
-      SettingsTable.name,
-      where: '${SettingsTable.setting} = ?',
-      whereArgs: [settingName],
-    );
   }
 
   // Rejects blank setting names before they reach the database.

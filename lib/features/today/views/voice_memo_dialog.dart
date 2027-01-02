@@ -65,12 +65,7 @@ class _VoiceMemoDialogState extends ConsumerState<_VoiceMemoDialog> {
           child: Stack(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppSpacing.xxl,
-                  AppSpacing.xxl,
-                  AppSpacing.xxl,
-                  AppSpacing.xxl,
-                ),
+                padding: const EdgeInsets.all(AppSpacing.xxl),
                 child: Column(
                   children: [
                     Text(
@@ -112,37 +107,103 @@ class _VoiceMemoDialogState extends ConsumerState<_VoiceMemoDialog> {
   }
 
   Widget _buildStage() {
-    return switch (_viewModel.stage) {
-      VoiceMemoStage.ready => _ReadyView(
-        key: const ValueKey(VoiceMemoStage.ready),
-        onStart: _viewModel.start,
+    final colors = Theme.of(context).colorScheme;
+    final stage = _viewModel.stage;
+    final paused = stage == VoiceMemoStage.paused;
+    return switch (stage) {
+      VoiceMemoStage.ready => _RecorderStage(
+        key: ValueKey(stage),
+        icon: Icons.mic_none_rounded,
+        iconColor: colors.onPrimaryContainer,
+        badgeColor: colors.primaryContainer,
+        time: _formatTimer(Duration.zero),
+        controls: [
+          IconButton.filled(
+            tooltip: 'Start recording',
+            onPressed: _viewModel.start,
+            iconSize: 30,
+            padding: const EdgeInsets.all(AppSpacing.xl),
+            icon: const Icon(Icons.play_arrow_rounded),
+          ),
+        ],
       ),
-      VoiceMemoStage.preparing => const _PreparingView(
-        key: ValueKey(VoiceMemoStage.preparing),
-        message: 'Preparing microphone...',
+      VoiceMemoStage.preparing || VoiceMemoStage.stopping => Column(
+        key: ValueKey(stage),
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const CircularProgressIndicator(),
+          const SizedBox(height: AppSpacing.lg),
+          Text(
+            stage == VoiceMemoStage.preparing
+                ? 'Preparing microphone...'
+                : 'Preparing your preview...',
+          ),
+        ],
       ),
-      VoiceMemoStage.stopping => const _PreparingView(
-        key: ValueKey(VoiceMemoStage.stopping),
-        message: 'Preparing your preview...',
-      ),
-      VoiceMemoStage.recording || VoiceMemoStage.paused => _RecordingView(
+      // One key for both, so pausing changes the icon without a new page.
+      VoiceMemoStage.recording || VoiceMemoStage.paused => _RecorderStage(
         key: const ValueKey('recording'),
-        elapsed: _viewModel.elapsed,
-        isPaused: _viewModel.stage == VoiceMemoStage.paused,
-        onPauseOrResume: _viewModel.pauseOrResume,
-        onStop: _viewModel.stop,
+        icon: paused ? Icons.mic_off_outlined : Icons.mic_rounded,
+        iconColor: paused ? colors.onSurfaceVariant : colors.error,
+        badgeColor: paused
+            ? colors.surfaceContainerHighest
+            : colors.errorContainer,
+        time: _formatTimer(_viewModel.elapsed),
+        status: paused ? 'Paused' : 'Recording...',
+        controls: [
+          _RoundControl(
+            icon: paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+            tooltip: paused ? 'Resume recording' : 'Pause recording',
+            onPressed: _viewModel.pauseOrResume,
+          ),
+          _RoundControl(
+            icon: Icons.stop_rounded,
+            tooltip: 'Stop recording',
+            onPressed: _viewModel.stop,
+            color: colors.errorContainer,
+            iconColor: colors.onErrorContainer,
+          ),
+        ],
       ),
-      VoiceMemoStage.preview => _PreviewView(
-        key: const ValueKey(VoiceMemoStage.preview),
-        elapsed: _viewModel.elapsed,
-        isPlaying: _viewModel.isPlaying,
-        onReplay: _viewModel.replay,
-        onAdd: _add,
+      VoiceMemoStage.preview => _RecorderStage(
+        key: ValueKey(stage),
+        icon: Icons.graphic_eq_rounded,
+        iconColor: colors.onPrimaryContainer,
+        badgeColor: colors.primaryContainer,
+        time: _formatTimer(_viewModel.elapsed, showTenths: false),
+        status: 'Ready to add',
+        controls: [
+          _RoundControl(
+            icon: _viewModel.isPlaying
+                ? Icons.pause_rounded
+                : Icons.replay_rounded,
+            tooltip: _viewModel.isPlaying
+                ? 'Pause replay'
+                : 'Replay voice memo',
+            onPressed: _viewModel.replay,
+          ),
+          _RoundControl(
+            icon: Icons.add_rounded,
+            tooltip: 'Add voice memo',
+            onPressed: _add,
+            color: colors.primary,
+            iconColor: colors.onPrimary,
+          ),
+        ],
       ),
-      VoiceMemoStage.error => _ErrorView(
-        key: const ValueKey(VoiceMemoStage.error),
-        message: _viewModel.errorMessage ?? 'The microphone is unavailable.',
-        onClose: _discard,
+      VoiceMemoStage.error => Column(
+        key: ValueKey(stage),
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.mic_off_outlined, size: 52),
+          const SizedBox(height: AppSpacing.lg),
+          Text(
+            _viewModel.errorMessage ?? 'The microphone is unavailable.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: AppSpacing.xl),
+          FilledButton.tonal(onPressed: _discard, child: const Text('Close')),
+        ],
       ),
     };
   }
@@ -169,88 +230,28 @@ class _VoiceMemoDialogState extends ConsumerState<_VoiceMemoDialog> {
   }
 }
 
-class _PreparingView extends StatelessWidget {
-  const _PreparingView({super.key, required this.message});
-
-  final String message;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const CircularProgressIndicator(),
-        const SizedBox(height: AppSpacing.lg),
-        Text(message),
-      ],
-    );
-  }
-}
-
-// First recorder screen: one play-shaped button starts recording.
-class _ReadyView extends StatelessWidget {
-  const _ReadyView({super.key, required this.onStart});
-
-  final VoidCallback onStart;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 82,
-          height: 82,
-          decoration: BoxDecoration(
-            color: colors.primaryContainer,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(
-            Icons.mic_none_rounded,
-            color: colors.onPrimaryContainer,
-            size: 40,
-          ),
-        ),
-        const SizedBox(height: AppSpacing.xl),
-        Text(
-          '00:00.0',
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-        const SizedBox(height: AppSpacing.xxl),
-        IconButton.filled(
-          tooltip: 'Start recording',
-          onPressed: onStart,
-          iconSize: 30,
-          padding: const EdgeInsets.all(AppSpacing.xl),
-          icon: const Icon(Icons.play_arrow_rounded),
-        ),
-      ],
-    );
-  }
-}
-
-// Active recorder screen: timer plus pause and stop controls.
-class _RecordingView extends StatelessWidget {
-  const _RecordingView({
+/// What every step of the recorder shows: a round icon, the time and the
+/// buttons for that step.
+class _RecorderStage extends StatelessWidget {
+  const _RecorderStage({
+    required this.icon,
+    required this.iconColor,
+    required this.badgeColor,
+    required this.time,
+    required this.controls,
+    this.status,
     super.key,
-    required this.elapsed,
-    required this.isPaused,
-    required this.onPauseOrResume,
-    required this.onStop,
   });
 
-  final Duration elapsed;
-  final bool isPaused;
-  final VoidCallback onPauseOrResume;
-  final VoidCallback onStop;
+  final IconData icon;
+  final Color iconColor;
+  final Color badgeColor;
+  final String time;
+  final List<Widget> controls;
+  final String? status;
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -258,134 +259,28 @@ class _RecordingView extends StatelessWidget {
           duration: const Duration(milliseconds: 200),
           width: 82,
           height: 82,
-          decoration: BoxDecoration(
-            color: isPaused
-                ? colors.surfaceContainerHighest
-                : colors.errorContainer,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(
-            isPaused ? Icons.mic_off_outlined : Icons.mic_rounded,
-            color: isPaused ? colors.onSurfaceVariant : colors.error,
-            size: 38,
-          ),
+          decoration: BoxDecoration(color: badgeColor, shape: BoxShape.circle),
+          child: Icon(icon, color: iconColor, size: 40),
         ),
         const SizedBox(height: AppSpacing.xl),
         Text(
-          _formatTimer(elapsed),
+          time,
           style: Theme.of(context).textTheme.headlineMedium?.copyWith(
             fontWeight: FontWeight.w600,
+            // Digits of equal width, so the running timer doesn't wobble.
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
-        const SizedBox(height: AppSpacing.xs),
-        Text(isPaused ? 'Paused' : 'Recording...'),
+        if (status case final status?) ...[
+          const SizedBox(height: AppSpacing.xs),
+          Text(status),
+        ],
         const SizedBox(height: AppSpacing.xxl),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _RoundControl(
-              icon: isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-              tooltip: isPaused ? 'Resume recording' : 'Pause recording',
-              onPressed: onPauseOrResume,
-            ),
-            const SizedBox(width: AppSpacing.xxxl),
-            _RoundControl(
-              icon: Icons.stop_rounded,
-              tooltip: 'Stop recording',
-              onPressed: onStop,
-              isDestructive: true,
-            ),
-          ],
+          spacing: AppSpacing.xxxl,
+          children: controls,
         ),
-      ],
-    );
-  }
-}
-
-// Final recorder screen: replay the memo or add it to the diary.
-class _PreviewView extends StatelessWidget {
-  const _PreviewView({
-    super.key,
-    required this.elapsed,
-    required this.isPlaying,
-    required this.onReplay,
-    required this.onAdd,
-  });
-
-  final Duration elapsed;
-  final bool isPlaying;
-  final VoidCallback onReplay;
-  final VoidCallback onAdd;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 82,
-          height: 82,
-          decoration: BoxDecoration(
-            color: colors.primaryContainer,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(
-            Icons.graphic_eq_rounded,
-            color: colors.onPrimaryContainer,
-            size: 40,
-          ),
-        ),
-        const SizedBox(height: AppSpacing.xl),
-        Text(
-          _formatTimer(elapsed, showTenths: false),
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        const Text('Ready to add'),
-        const SizedBox(height: AppSpacing.xxl),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _RoundControl(
-              icon: isPlaying ? Icons.pause_rounded : Icons.replay_rounded,
-              tooltip: isPlaying ? 'Pause replay' : 'Replay voice memo',
-              onPressed: onReplay,
-            ),
-            const SizedBox(width: AppSpacing.xxxl),
-            _RoundControl(
-              icon: Icons.add_rounded,
-              tooltip: 'Add voice memo',
-              onPressed: onAdd,
-              isPrimary: true,
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class _ErrorView extends StatelessWidget {
-  const _ErrorView({super.key, required this.message, required this.onClose});
-
-  final String message;
-  final VoidCallback onClose;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(Icons.mic_off_outlined, size: 52),
-        const SizedBox(height: AppSpacing.lg),
-        Text(message, textAlign: TextAlign.center),
-        const SizedBox(height: AppSpacing.xl),
-        FilledButton.tonal(onPressed: onClose, child: const Text('Close')),
       ],
     );
   }
@@ -396,38 +291,28 @@ class _RoundControl extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onPressed,
-    this.isDestructive = false,
-    this.isPrimary = false,
+    this.color,
+    this.iconColor,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback onPressed;
-  final bool isDestructive;
-  final bool isPrimary;
+  final Color? color;
+  final Color? iconColor;
 
   @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return IconButton.filledTonal(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      style: isDestructive
-          ? IconButton.styleFrom(
-              backgroundColor: colors.errorContainer,
-              foregroundColor: colors.onErrorContainer,
-            )
-          : isPrimary
-          ? IconButton.styleFrom(
-              backgroundColor: colors.primary,
-              foregroundColor: colors.onPrimary,
-            )
-          : null,
-      iconSize: 28,
-      padding: const EdgeInsets.all(AppSpacing.lg),
-      icon: Icon(icon),
-    );
-  }
+  Widget build(BuildContext context) => IconButton.filledTonal(
+    tooltip: tooltip,
+    onPressed: onPressed,
+    style: IconButton.styleFrom(
+      backgroundColor: color,
+      foregroundColor: iconColor,
+    ),
+    iconSize: 28,
+    padding: const EdgeInsets.all(AppSpacing.lg),
+    icon: Icon(icon),
+  );
 }
 
 String _formatTimer(Duration duration, {bool showTenths = true}) {

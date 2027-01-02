@@ -148,8 +148,6 @@ class SampleWeekSeeder {
         stop.spot.latitude,
         stop.spot.longitude,
       );
-      // Roads wind: about a third longer than a straight line.
-      await _tracking.addTripDistance(tripId, metres * 1.35);
 
       // Arriving.
       final isFirstVisit = !_placeIds.containsKey(stop.spot.name);
@@ -167,6 +165,8 @@ class SampleWeekSeeder {
         endedAt: arrivedAt,
         endVisitId: visitId,
         transportMode: stop.by.name,
+        // Roads wind: about a third longer than a straight line.
+        distanceMetres: metres * 1.35,
       );
       await _diary.addTimelineItem(
         date,

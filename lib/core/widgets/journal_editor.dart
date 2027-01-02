@@ -2,8 +2,10 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' as q;
+import 'package:url_launcher/url_launcher.dart';
 
 import 'encrypted_media_image.dart';
+import 'messages.dart';
 import '../themes/app_tokens.dart';
 
 // The journal editor's box: white (the card colour) with a thin outline.
@@ -27,6 +29,10 @@ InputDecoration journalTitleDecoration(BuildContext context) {
   );
 }
 
+/// The diary text with its formatting and photos.
+///
+/// It is saved twice: [json] keeps the formatting, and [text] is the plain
+/// copy used by search and AI summaries.
 class JournalController extends q.QuillController {
   JournalController()
     : super(
@@ -56,7 +62,37 @@ class JournalController extends q.QuillController {
         // Older or damaged documents still have a plain-text copy.
       }
     }
-    document = q.Document()..insert(0, plain);
+    document = q.Document.fromJson([
+      ..._withLinks(plain),
+      {'insert': '\n'},
+    ]);
+  }
+
+  // The news sources in an AI summary come as [name](address).
+  static final _link = RegExp(r'\[([^\[\]\n]+)\]\((https://[^\s()]+)\)');
+
+  static List<Map<String, Object>> _withLinks(String plain) {
+    final parts = <Map<String, Object>>[];
+    var end = 0;
+    for (final link in _link.allMatches(plain)) {
+      if (link.start > end) {
+        parts.add({'insert': plain.substring(end, link.start)});
+      }
+      parts.add({
+        'insert': link[1]!,
+        'attributes': {'link': link[2]!},
+      });
+      end = link.end;
+    }
+    if (end < plain.length) parts.add({'insert': plain.substring(end)});
+    return parts;
+  }
+
+  /// The address of the link at [offset], or null. Right after a link is not
+  /// on it, so tapping below the text still places the cursor there.
+  String? linkAt(int offset) {
+    final link = document.collectStyle(offset, 0).attributes['link'];
+    return link?.value as String?;
   }
 
   void insertPhotos(Iterable<String> paths) {
@@ -71,6 +107,7 @@ class JournalController extends q.QuillController {
     }
   }
 
+  // Goes backwards, so removing one photo doesn't shift the ones before it.
   void removePhoto(String path) {
     var offset = document.length;
     for (final op in document.toDelta().toList().reversed) {
@@ -82,6 +119,7 @@ class JournalController extends q.QuillController {
   }
 }
 
+/// The writing area with its font, photo and bold/italic/underline buttons.
 class JournalEditor extends StatefulWidget {
   const JournalEditor({
     super.key,
@@ -105,6 +143,23 @@ class _JournalEditorState extends State<JournalEditor> {
     focus.dispose();
     scroll.dispose();
     super.dispose();
+  }
+
+  // Opens a tapped link. Returns false for any other tap, which then moves
+  // the cursor as usual.
+  bool _openLink(
+    TapUpDetails details,
+    TextPosition Function(Offset offset) positionAt,
+  ) {
+    final offset = positionAt(details.globalPosition).offset;
+    final uri = Uri.tryParse(widget.controller.linkAt(offset) ?? '');
+    if (uri == null || !uri.isScheme('https')) return false;
+    tryOrShow(context, () async {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        throw StateError('No app opened the link');
+      }
+    }, 'Could not open this link.');
+    return true;
   }
 
   Future<void> _insertAttachedPhoto() async {
@@ -148,6 +203,7 @@ class _JournalEditorState extends State<JournalEditor> {
         ),
       ),
     );
+    // The day may have changed, or the photo been deleted, meanwhile.
     if (mounted &&
         path != null &&
         identical(document, widget.controller.document) &&
@@ -262,6 +318,7 @@ class _JournalEditorState extends State<JournalEditor> {
               minHeight: 175,
               padding: const EdgeInsets.all(AppSpacing.xl),
               placeholder: 'Write about your day…',
+              onTapUp: _openLink,
               embedBuilders: [_PhotoBuilder(widget.images)],
             ),
           ),
@@ -271,6 +328,7 @@ class _JournalEditorState extends State<JournalEditor> {
   }
 }
 
+/// Draws a photo inside the text, as long as it still belongs to the day.
 class _PhotoBuilder extends q.EmbedBuilder {
   _PhotoBuilder(this.images);
   final List<String> images;

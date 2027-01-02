@@ -38,6 +38,9 @@ class VoiceMemoViewModel extends ChangeNotifier {
 
   late final StreamSubscription<PlayerState> _playerStateSubscription;
   Timer? _timer;
+
+  // close() waits for these, so the recorder is never released halfway
+  // through starting or stopping.
   Future<void>? _startOperation;
   Future<void>? _stopOperation;
   String? _draftPath;
@@ -87,6 +90,7 @@ class VoiceMemoViewModel extends ChangeNotifier {
         path: _draftPath!,
       );
       _recordingActive = true;
+      // The popup was closed while the microphone was starting.
       if (_closed) {
         await _recorder.cancel();
         _recordingActive = false;
@@ -172,6 +176,8 @@ class VoiceMemoViewModel extends ChangeNotifier {
     unawaited(_player.play());
   }
 
+  // Releases the microphone and player, and deletes the file unless it was
+  // added to the diary.
   Future<void> close({required bool keepRecording}) async {
     if (_closed) return;
     _closed = true;
